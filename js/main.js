@@ -5,7 +5,7 @@ import { Net, newRoom, cleanRoom } from './net.js';
 import { Vision, packFace, unpackFace, packCol, unpackCol } from './vision.js';
 import { cam, setVideo, open as openCam, stop as stopCam, setZoom, gyro, gyroAt, askMotion } from './cam.js';
 
-const VERSION = 'v001', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
+const VERSION = 'v002', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
 const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.max(a, Math.min(b, v)), T = () => performance.now();
 const video = $('feed'), uiCv = $('ui'), vis = uiCv.getContext('2d'), sfx = G.sfx;
 const C = { cyan: '#33C3FF', pink: '#E8357F', pinkD: '#8E1D4C', lime: '#A6FF3A', panel: '#1C1C1E', chip: '#0E2633', faint: '#B4B4BA', amber: '#FFC83D' };
@@ -26,7 +26,8 @@ const keepSes = () => { ses.m = M.rid ? { rid: M.rid, cfg: M.cfg, n: M.n, hp: me
 // ======================= State =======================
 let page = 'title', menuOpen = true, sel = 0, win = 0, unlocked = false, tapFor = null, toast = { t: '', until: 0, c: '#fff' }, big = { t: '', until: 0, c: C.pink };
 let cfg = { lives: 3, resp: 5, dmg: 1, ts: 0 };
-const me = { id: ses.id, hp: FULL_HP, lv: 3, k: 0, d: 0, r: '', alive: true, j: Date.now(), pv: 1, shield: 0, respawnAt: 0, by: '', hurt: 0 };
+const me = { id: ses.id, hp: FULL_HP, lv: 3, k: 0, d: 0, r: '', alive: true, j: Date.now(), pv: 1, shield: 0, respawnAt: 0, by: '', hurt: 0, sh: false, up: 0, knock: -9e9 };
+const KNOCK = 3000, shieldFill = now => clamp((now - me.knock) / KNOCK, 0, 1);   // a knocked shield needs 3 seconds
 const M = { rid: '', phase: 'lobby', cfg: null, startAt: 0, n: 0, winner: null, lonely: 0 };   // the match. phase: lobby, count, play, over
 const players = new Map(), feed = [], marks = [], booms = [], rockets = [];
 const V = new Vision(); V.duel = !!set.duel;
@@ -45,7 +46,7 @@ function enterRoom() {
   history.replaceState(null, '', '#' + room); keepSes(); linkSince = T(); net.join(room);
 }
 addEventListener('hashchange', () => { const r = cleanRoom(location.hash.slice(1)); if (r && r !== room) location.reload(); });
-function sendState() { if (!net.key) return; const live = inMatch(); net.send({ t: 's', n: set.name, c: set.color, j: me.j, pv: me.pv, hp: me.hp, lv: me.lv, k: me.k, d: me.d, r: M.rid, al: me.alive ? 1 : 0, ph: M.phase, mc: live ? M.cfg : null, cf: cfg, rd: page === 'game' ? 1 : 0 }); }
+function sendState() { if (!net.key) return; const live = inMatch(); net.send({ t: 's', n: set.name, c: set.color, j: me.j, pv: me.pv, hp: me.hp, lv: me.lv, k: me.k, d: me.d, r: M.rid, al: me.alive ? 1 : 0, sh: me.sh ? 1 : 0, g: G.current(), ph: M.phase, mc: live ? M.cfg : null, cf: cfg, rd: page === 'game' ? 1 : 0 }); }
 function sendProfile() { if (T() - lastProfile < 700) return; lastProfile = T(); net.send({ t: 'p', pv: me.pv, face: ses.face, col: ses.col }); }
 setInterval(() => { if (page !== 'title') sendState(); }, 1000);
 function cleanCfg(c) { if (!c || typeof c !== 'object') return null; const o = { lives: +c.lives, resp: +c.resp, dmg: +c.dmg, ts: +c.ts || 0 }; return [1, 2, 3, 5, 10].includes(o.lives) && [3, 5, 10].includes(o.resp) && [0.5, 1, 2].includes(o.dmg) ? o : null; }
@@ -58,7 +59,7 @@ function onMsg(m) {
   p.last = T();
   if (m.t === 's') {
     p.n = String(m.n || '?').toUpperCase().replace(/[^A-Z0-9 .!?-]/g, '').slice(0, 10) || '?'; p.c = clamp(m.c | 0, 0, COLORS.length - 1); p.j = +m.j || 0;
-    p.hp = clamp(+m.hp || 0, 0, FULL_HP); p.lv = clamp(m.lv | 0, 0, 99); p.k = m.k | 0; p.d = m.d | 0; p.r = String(m.r || ''); p.alive = !!m.al; p.ph = m.ph; p.rd = !!m.rd;
+    p.hp = clamp(+m.hp || 0, 0, FULL_HP); p.lv = clamp(m.lv | 0, 0, 99); p.k = m.k | 0; p.d = m.d | 0; p.r = String(m.r || ''); p.alive = !!m.al; p.sh = !!m.sh; p.g = GUN[m.g] ? m.g : 'pistol'; p.ph = m.ph; p.rd = !!m.rd;
     p.mc = cleanCfg(m.mc);
     if (p.fresh) { p.fresh = false; log(p.n + ' JOINED', hex(p)); sfx.tick(); sendState(); }
     if (p.pv !== m.pv && T() - p.asked > 1500) { p.asked = T(); net.send({ t: 'q', to: p.id }); }
@@ -70,6 +71,8 @@ function onMsg(m) {
   else if (m.t === 'p') {
     try { p.face = (Array.isArray(m.face) ? m.face : []).slice(0, 4).map(unpackFace); p.col = m.col ? unpackCol(m.col) : null; p.pv = m.pv; p.seenCol = null; } catch (_) {}
   } else if (m.t === 'go') { const c = cleanCfg(m.cfg); if (c && page === 'game' && typeof m.rid === 'string') begin(m.rid.slice(0, 20), c, m.n | 0, clamp(+m.ms || 3000, 0, 6000)); }
+  else if (m.t === 'f') { p.shot = T(); }
+  else if (m.t === 'b') { p.sh = false; p.knock = T(); if (m.by === me.id) { sfx.clang(); marks.push({ x: W / 2 + ret.x, y: H / 2 + ret.y, t: 'BLOCKED', c: C.cyan, life: 1 }); } }
   else if (m.t === 'h') { if (m.to === me.id) takeHit(p, m); }
   else if (m.t === 'x') {
     if (m.r !== M.rid) return; const by = m.by === me.id ? { n: set.name, c: set.color } : players.get(m.by); p.alive = false; p.hp = 0; p.lv = clamp(m.lv | 0, 0, 99);
@@ -94,6 +97,9 @@ function toLobby() { Object.assign(M, { rid: '', phase: 'lobby', winner: null })
 function takeHit(p, m) {
   if (M.phase !== 'play' || m.r !== M.rid || !me.alive || T() < me.shield) return;
   const d = clamp(+m.d || 0, 0, 200); if (!d) return;
+  if (me.sh) {   // the shield eats the whole hit, then it's gone for 3 seconds
+    me.sh = false; me.up = 0; me.knock = T(); sfx.clang(); padRumble(1, 220); say('SHIELD KNOCKED AWAY BY ' + p.n, C.cyan, 1300); net.send({ t: 'b', by: p.id, r: M.rid }); sendState(); return;
+  }
   me.hp = Math.max(0, Math.round(me.hp - d)); me.hurt = 1; me.by = p.n; me.byC = hex(p); padRumble(0.9, 160);
   if (me.hp > 0) { sfx.hurt(); say((m.hd ? 'HEADSHOT FROM ' : 'HIT BY ') + p.n, C.pink, 1100); }
   else {
@@ -102,7 +108,7 @@ function takeHit(p, m) {
   }
   sendState(); keepSes();
 }
-function respawn() { me.alive = true; me.hp = FULL_HP; me.shield = T() + 2500; me.respawnAt = 0; sfx.spawn(); sendState(); keepSes(); }
+function respawn() { me.knock = -9e9; me.alive = true; me.hp = FULL_HP; me.shield = T() + 2500; me.respawnAt = 0; sfx.spawn(); sendState(); keepSes(); }
 function finish(w) { M.phase = 'over'; M.winner = w || ''; if (w === me.id) sfx.win(); else sfx.die(); sendState(); keepSes(); setTimeout(() => { if (M.phase === 'over') openMenu(); }, 1200); }
 function matchTick(now) {
   if (M.phase === 'count') { const n = Math.ceil((M.startAt - now) / 1000); if (n !== M.lastN && n > 0) { M.lastN = n; sfx.tick(); } if (now >= M.startAt) { M.phase = 'play'; me.shield = 0; sfx.go(); shout('GO', C.lime, 900); sendState(); } }
@@ -137,13 +143,15 @@ function under(x, y) {
 const canHurt = p => M.phase === 'play' && me.alive && p.r === M.rid && p.alive && p.lv > 0;
 function strike(p, dmg, gun, head, x, y) {
   if (!canHurt(p)) { if (M.phase === 'lobby') { marks.push({ x, y, t: p.n, c: hex(p), life: 0.9 }); sfx.hit(); } return; }
-  const d = Math.max(1, Math.round(dmg * M.cfg.dmg)); net.send({ t: 'h', to: p.id, d, g: gun, hd: head ? 1 : 0, r: M.rid });
+  const d = Math.max(1, Math.round(dmg * M.cfg.dmg)), sh = p.sh; net.send({ t: 'h', to: p.id, d, g: gun, hd: head ? 1 : 0, r: M.rid });
+  if (sh) { ret.hit = 0.14; return; }   // their phone answers with the block
   p.hp = Math.max(0, p.hp - d); p.flash = 1;   // shown right away; their phone has the final say
   marks.push({ x, y, t: (head ? 'HEAD ' : '') + d, c: head ? C.pink : '#fff', life: 0.8 }); ret.hit = 0.14; head ? sfx.head() : sfx.hit(); padRumble(0.4, 60);
 }
 function fire() {
   if (!view || (inMatch() && (M.phase !== 'play' || !me.alive)) || M.phase === 'over') return;
-  if (!G.shoot()) return;
+  if (me.up > 0.05 || !G.shoot()) return;   // both hands are on the shield
+  if (T() - lastShot > 180) { lastShot = T(); net.send({ t: 'f' }); }
   me.shield = 0; const gun = G.current(), Wp = G.WEAPONS[gun], ax = W / 2 + ret.x, ay = H / 2 + ret.y, fpx = view.f * view.k; padRumble(gun === 'rifle' || gun === 'pulse' ? 0.3 : 0.7, 70);
   if (Wp.kind !== 'hitscan') {
     const near = under(ax, ay), dist = near ? near.b.dist : 9, secs = clamp(dist / (gun === 'bazooka' ? 26 : 16), 0.22, 0.9);
@@ -158,18 +166,26 @@ function fire() {
   for (const [p, o] of got) strike(p, o.d, gun, o.head && Wp.pellets === 1, ax, ay);
   if (!got.size && blank && T() - (ret.askT || 0) > 1200) { ret.askT = T(); say(V.ready.faces || V.fail.faces ? 'WHO IS THAT? LET THE CAMERA SEE THEIR FACE' : 'STILL LOADING FACE ID', C.amber, 1300); }
 }
+// guns and shields of the other players, placed on the phone they're holding (or their hands when it's hidden)
+function carried(now) {
+  const out = []; if (!view) return out;
+  for (const b of boxes) { const p = b.p; if (!p || (M.rid && (p.r !== M.rid || !p.alive))) continue;
+    const h = b.t.phone && now - b.t.phoneSeen < 1200 ? b.t.phone : b.t.hand && now - b.t.handSeen < 2500 ? b.t.hand : [0, -0.18], f = b.t.facing || [0, 1], X = b.x + b.w * (0.5 + h[0]), Y = b.y + b.h * (0.5 + h[1]), F = view.f * view.k, d = clamp(b.dist, 0.8, 40);
+    out.push({ id: p.id, gun: p.g || 'pistol', color: hex(p), shield: p.sh, knock: p.knock && now - p.knock < 1000 ? (now - p.knock) / 1000 : null, flash: now - (p.shot || -9e9) < 70, yaw: Math.atan2(-f[0], -f[1]), pos: [(X - W / 2) / F * d, -(Y - H / 2) / F * d, -d] }); }
+  return out;
+}
 function rocketTick(now) {
   for (let i = rockets.length - 1; i >= 0; i--) { const r = rockets[i]; if (now < r.at) continue; rockets.splice(i, 1); if (!view) continue;
     sfx.boom(); padRumble(1, 200); booms.push({ yaw: r.yaw, pitch: r.pitch, dist: r.dist, t: 0 }); const R = r.gun === 'bazooka' ? 2.6 : 2.1;
     for (const b of boxes) if (b.p) { const [x, y] = toScreen(view, r.yaw, r.pitch), m = b.dist / (view.f * view.k), dx = Math.max(0, Math.abs(x - (b.x + b.w / 2)) - b.w * 0.35) * m, dy = Math.max(0, b.y - y, y - b.y - b.h) * m, d = Math.hypot(dx, dy); if (d < R) strike(b.p, GUN[r.gun].dmg * (1 - 0.7 * d / R), r.gun, false, b.x + b.w / 2, b.y + b.h * 0.3); }
   }
 }
-function swapGun(d) { G.cycle(d); sfxName = T() + 1300; }
-let sfxName = 0;
+function swapGun(d) { G.cycle(d); sfxName = T() + 1300; sendState(); }
+let sfxName = 0, lastShot = 0, wantShield = false;
 const accent = () => G.setAccent(COLORS[set.color][1]);
 
 // ======================= Controller =======================
-let pad = null, prev = [], navDir = '', navHold = 0; const trig = {};
+let noB = false, pad = null, prev = [], navDir = '', navHold = 0; const trig = {};
 function getPad() { let l = []; try { l = (navigator.getGamepads && navigator.getGamepads()) || []; } catch (_) {} for (const p of l) if (p && p.connected !== false) return p; return null; }
 // real analog value; each trigger learns where it rests (same as the aim trainer)
 function trigger(p, i) {
@@ -178,8 +194,8 @@ function trigger(p, i) {
 }
 function padRumble(k, ms) { try { const v = pad && pad.vibrationActuator; if (v && v.playEffect) v.playEffect('dual-rumble', { duration: ms, strongMagnitude: k, weakMagnitude: k }).catch(() => {}); } catch (_) {} }
 function padTick(dt) {
-  const had = pad; pad = getPad(); if (pad && !had) { touch.fire = touch.aim = false; held.clear(); prev = Array(20).fill(true); if (page !== 'title') say('CONTROLLER CONNECTED', C.lime, 1500); }
-  let rt = touch.fire ? 1 : 0, lt = touch.aim ? 1 : 0;
+  const had = pad; pad = getPad(); if (pad && !had) { touch.fire = touch.aim = touch.shield = false; held.clear(); prev = Array(20).fill(true); if (page !== 'title') say('CONTROLLER CONNECTED', C.lime, 1500); }
+  let rt = touch.fire ? 1 : 0, lt = touch.aim ? 1 : 0, sh = touch.shield;
   if (pad) {
     const b = pad.buttons.map(x => !!(x && (x.pressed || x.value > 0.5))), edge = i => b[i] && !prev[i]; rt = Math.max(rt, trigger(pad, 7)); lt = Math.max(lt, trigger(pad, 6));
     const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0;
@@ -189,11 +205,13 @@ function padTick(dt) {
       if (edge(0)) pick(); else if (edge(1)) back(); else if (edge(2) && page === 'name') typeKey('DEL'); else if (edge(9)) start();
     } else {
       if (edge(9)) start(); if (edge(4)) swapGun(-1); if (edge(5)) swapGun(1); if (edge(2)) G.reload();
-      if (page === 'scan' && edge(1)) scanSkip();
+      if (page === 'scan' && edge(1)) scanSkip(); else if (page === 'game' && b[1] && !noB) sh = true;
       if (G.current() === 'sniper' && (edge(12) || edge(13))) { set.sniper = clamp(set.sniper + (edge(12) ? 1 : -1), 0, SNIPER.length - 1); keep(); sfx.tick(); }
     }
+    if (!b[1]) noB = false; else if (menuOpen || page !== 'game') noB = true;   // the B that closed a menu must be let go first
     prev = b;
   }
+  wantShield = sh;
   trigHeld = trigHeld ? rt > 0.12 : rt >= 0.25; wantFire = trigHeld; wantAim = clamp(lt * 1.15, 0, 1);
 }
 function start() { if (page === 'name') { nameDone(); return; } if (page !== 'game') { if (menuOpen) pick(); return; } menuOpen ? back() : openMenu(); }
@@ -211,7 +229,7 @@ function menu() {
     choice('1V1 ASSIST', () => set.duel ? 'ON' : 'OFF', () => { set.duel = set.duel ? 0 : 1; V.duel = !!set.duel; keep(); }),
     choice('PLAYER BOXES', () => set.boxes ? 'ON' : 'OFF', () => { set.boxes = set.boxes ? 0 : 1; keep(); }),
     btn('BACK', back)] };
-  if (sub === 'help') return { title: 'HOW TO PLAY', items: [btn('GOT IT', back, true)], text: !pad ? ['FIRE BUTTON     SHOOT', 'ZOOM BUTTON     HOLD TO ZOOM', '< AND >         CHANGE GUN', 'TURN THE PHONE  AIM', '', 'CONNECT AN MCON AND THE BUTTONS', 'ON THE SCREEN GO AWAY.', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO IT KNOWS WHO IS WHO.'] : ['RIGHT TRIGGER   SHOOT', 'LEFT TRIGGER    ZOOM', 'L1 / R1         CHANGE GUN', 'X               RELOAD', 'D-PAD UP/DOWN   SNIPER ZOOM', 'MENU BUTTON     THIS MENU', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO THE CAMERA KNOWS WHO', 'YOU ARE SHOOTING AT.'] };
+  if (sub === 'help') return { title: 'HOW TO PLAY', items: [btn('GOT IT', back, true)], text: !pad ? ['FIRE BUTTON     SHOOT', 'ZOOM BUTTON     HOLD TO ZOOM', 'SHIELD BUTTON   HOLD TO BLOCK', '< AND >         CHANGE GUN', 'TURN THE PHONE  AIM', '', 'CONNECT AN MCON AND THE BUTTONS', 'ON THE SCREEN GO AWAY.', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO IT KNOWS WHO IS WHO.'] : ['RIGHT TRIGGER   SHOOT', 'LEFT TRIGGER    ZOOM', 'L1 / R1         CHANGE GUN', 'HOLD B          RIOT SHIELD', 'X               RELOAD', 'D-PAD UP/DOWN   SNIPER ZOOM', 'MENU BUTTON     THIS MENU', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO THE CAMERA KNOWS WHO', 'YOU ARE SHOOTING AT.'] };
   if (sub === 'invite') return { title: 'INVITE FRIENDS', qr: true, items: [btn('SEND THE LINK', share, true), btn('COPY LINK', copy), btn('BACK', back)] };
   if (page === 'title') return { title: 'MCON LASER TAG', desc: room ? 'YOU ARE INVITED TO A GAME' : 'LIVE LASER TAG · 2 TO 10 PLAYERS', items: [
     btn(room ? 'JOIN THE GAME' : 'NEW GAME', () => withTap(goScan), true), choice('NAME', () => set.name, () => editName()), choice('COLOR', () => COLORS[set.color][0], d => { set.color = (set.color + d + COLORS.length) % COLORS.length; keep(); accent(); }),
@@ -394,6 +412,7 @@ function drawHud(now) {
   pxRR(c, ix, iy, 17, 17, 5, 'rgba(0,0,0,.72)'); for (let i = -1; i <= 1; i++) glow('#fff', ix + 5, iy + 8 + i * 3, 7, 1); zone('menu', 0, 0, ix + 28, iy + 28, () => openMenu());
   if (M.rid) {
     pxRR(c, ix, y, bw + 38, 26, 5, 'rgba(0,0,0,.78)'); pxText(c, String(me.hp), ix + 6, y + 13, 2, 'bold', me.hp > 50 ? '#fff' : me.hp > 25 ? C.amber : C.pink); bar(ix + 50, y + 6, bw - 18, 7, me.hp / FULL_HP); hearts(ix + 50, y + 17, me.lv, Math.min(10, M.cfg.lives), COLORS[set.color][1]);
+    const fill = shieldFill(now); pxRR(c, ix, y - 14, bw + 38, 12, 4, 'rgba(0,0,0,.78)'); pxText(c, 'SHIELD', ix + 6, y - 8, 1, 'mono', fill >= 1 ? C.cyan : C.faint); c.fillStyle = '#3A3A3D'; c.fillRect(ix + 50, y - 10, bw - 18, 4); glow(fill >= 1 ? C.cyan : C.pink, ix + 50, y - 10, Math.round((bw - 18) * fill), 4);
     const f = foes().filter(p => p.lv > 0).length; const st = f + ' LEFT  ' + me.k + (me.k === 1 ? ' TAG' : ' TAGS'); pxRR(c, ix + 21, iy + 1, pxMeasure(st, 'mono') + 12, 15, 5, 'rgba(0,0,0,.72)'); pxText(c, st, ix + 27, iy + 9, 1, 'mono', '#fff');
   } else pill('PRACTICE  ·  ' + (pad ? 'MENU BUTTON' : 'TAP THE MENU') + ' FOR LOBBY', UI.W / 2, iy + 8, 'mono', C.cyan);
   feed.filter(f => now < f.until).forEach((f, i) => pxTextOutlined(c, f.t, UI.W - ix - Math.round(pxMeasure(f.t, 'mono') / 2) - 2, iy + 8 + i * 11, 1, 'mono', f.c, '#000'));
@@ -402,17 +421,17 @@ function drawHud(now) {
   if (page !== 'title' && !linkUp && now - linkSince > 4000) pill('NO CONNECTION. TRYING AGAIN...', UI.W / 2, iy + 46, 'mono', C.pink);
   if (!pad) {   // finger controls: only here while no controller is connected
     const tb = (id, label, x, yy, w, h, tap) => { pxRR(c, x - 1, yy - 1, w + 2, h + 2, 11, touch[id] ? '#fff' : 'rgba(255,255,255,.55)'); pxRR(c, x, yy, w, h, 10, touch[id] ? C.pink : 'rgba(0,0,0,.72)'); pxText(c, label, x + w / 2, yy + h / 2, 1, 'bold', '#fff', 'center'); zone(id, x - 4, yy - 4, w + 8, h + 8, tap, !tap); };
-    const R = UI.W - ix, B = UI.H - iy, up = M.rid ? 34 : 0, scope = G.current() === 'sniper';
-    tb('fire', 'FIRE', R - 46, B - 46, 46, 46); tb('aim', 'ZOOM', ix, B - up - 42, 42, 42);
+    const R = UI.W - ix, B = UI.H - iy, up = M.rid ? 48 : 0, scope = G.current() === 'sniper';
+    tb('fire', 'FIRE', R - 46, B - 46, 46, 46); tb('aim', 'ZOOM', ix, B - up - 42, 42, 42); tb('shield', 'SHIELD', R - 96, B - 34, 44, 34);
     tb('gunL', '<', R - 46, B - 78, 21, 24, () => swapGun(-1)); tb('gunR', '>', R - 21, B - 78, 21, 24, () => swapGun(1));
     if (scope) tb('lens', SNIPER[set.sniper] + 'X', ix + 50, B - up - 24, 30, 24, () => { set.sniper = (set.sniper + 1) % SNIPER.length; keep(); });
-    if (G.current() === 'pulse') tb('load', 'RELOAD', R - 96, B - 24, 44, 24, () => G.reload());
+    if (G.current() === 'pulse') tb('load', 'RELOAD', R - 96, B - 64, 44, 24, () => G.reload());
   }
   if (M.phase === 'count') { const n = Math.ceil((M.startAt - now) / 1000), b = Math.max(3, Math.round(UI.H * 0.03)); pxText(c, n, UI.W / 2 + b, UI.H / 2 + b, b, 'wide', C.pink, 'center'); pxText(c, n, UI.W / 2, UI.H / 2, b, 'wide', '#fff', 'center'); }
   if (!me.alive && M.phase === 'play') {
     pxText(c, 'TAGGED BY ' + me.by, UI.W / 2 + 1, UI.H * 0.36 + 1, 1, 'wide', '#000', 'center'); pxText(c, 'TAGGED BY ' + me.by, UI.W / 2, UI.H * 0.36, 1, 'wide', me.byC || '#fff', 'center');
     if (me.respawnAt) { pxText(c, Math.ceil((me.respawnAt - now) / 1000), UI.W / 2, UI.H * 0.52, 4, 'wide', '#fff', 'center'); pill('BACK IN', UI.W / 2, UI.H * 0.68, 'mono', '#fff'); } else pill('YOU ARE OUT. WATCH THE REST', UI.W / 2, UI.H * 0.52, 'mono', C.pink);
-  } else if (now < me.shield) pill('SHIELD', UI.W / 2, UI.H * 0.68, 'mono', C.cyan);
+  } else if (now < me.shield) pill('SPAWN PROTECTION', UI.W / 2, UI.H * 0.68, 'mono', C.cyan);
 }
 function draw(now, dt) {
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, UI.W, UI.H); L.clearRect(0, 0, UI.W, UI.H); setGlow(L); UI.rows = []; UI.zones = []; me.hurt = Math.max(0, me.hurt - dt * 1.8);
@@ -423,7 +442,7 @@ function draw(now, dt) {
   if (page === 'title') pxText(c, VERSION, UI.W - 8, UI.H - 7, 1, 'mono', 'rgba(255,255,255,.45)', 'right');
   if (now < toast.until) pill(toast.t, UI.W / 2, Math.round(UI.H * (menuOpen ? 0.95 : 0.74)) - (menuOpen ? 3 : 0), 'mono', toast.c);
   if (tapFor) { UI.rows = []; c.fillStyle = 'rgba(0,0,0,.9)'; c.fillRect(0, 0, UI.W, UI.H); L.clearRect(0, 0, UI.W, UI.H); if (now % 1000 < 720) pxText(c, tapFor.t[0], UI.W / 2, UI.H / 2 - 9, 1, 'wide', '#fff', 'center'); pxText(c, tapFor.t[1], UI.W / 2, UI.H / 2 + 8, 1, 'mono', C.cyan, 'center'); }
-  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS ${V.backend || ''} Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
+  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS HANDS ${s.handMs.toFixed(0)}MS ${V.backend || ''} Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
   setGlow(null); let src = lightCv; for (const g of gs) { g.c.clearRect(0, 0, g.cv.width, g.cv.height); g.c.drawImage(src, 0, 0, g.cv.width, g.cv.height); src = g.cv; }
   const v = vis; v.globalCompositeOperation = 'source-over'; v.globalAlpha = 1; v.clearRect(0, 0, UI.W, UI.H); const dim = page === 'title' || page === 'name' ? 0 : menuOpen ? 0.35 : 0;
   if (dim) { v.fillStyle = `rgba(0,0,0,${dim})`; v.fillRect(0, 0, UI.W, UI.H); }
@@ -432,7 +451,7 @@ function draw(now, dt) {
 }
 
 // ======================= Touch =======================
-const touch = { fire: false, aim: false }, held = new Map(); let drag = null;
+const touch = { fire: false, aim: false, shield: false }, held = new Map(); let drag = null;
 const point = ev => ({ x: ev.clientX * UI.k, y: ev.clientY * UI.k }), inside = (r, p) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y - 1 && p.y <= r.y + r.h + 1;
 const slide = (r, x) => { const q = r.it, t = clamp((x - r.track[0]) / (r.track[1] - r.track[0]), 0, 1); q.set(clamp(Math.round((q.min + t * (q.max - q.min)) / q.stp) * q.stp, q.min, q.max)); };
 uiCv.addEventListener('pointerdown', ev => { const p = point(ev), z = UI.zones.find(o => o.hold && inside(o, p)); if (z && !menuOpen) { touch[z.id] = true; held.set(ev.pointerId, z.id); return; } const r = UI.rows.find(o => o.track && inside(o, p)); if (r) { sel = r.i; drag = r; slide(r, p.x); } });
@@ -446,8 +465,8 @@ uiCv.addEventListener('click', ev => {   // a real tap: the only moment a phone 
   } finally { inTap = false; }
 });
 for (const t of ['touchmove', 'gesturestart', 'dblclick', 'contextmenu']) document.addEventListener(t, ev => ev.preventDefault(), { passive: false });
-addEventListener('keydown', ev => { const k = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[ev.key]; if (menuOpen) { if (k) nav(k); else if (ev.key === 'Enter') { inTap = true; try { tapFor ? (() => { const f = tapFor.fn; tapFor = null; f(); })() : pick(); } finally { inTap = false; } } else if (ev.key === 'Escape') back(); } else if (ev.key === 'Escape') page === 'scan' ? scanSkip() : openMenu(); else if (ev.key === ' ') touch.fire = true; else if (ev.key === 'Shift') touch.aim = true; else if (ev.key === 'q') swapGun(-1); else if (ev.key === 'e') swapGun(1); });
-addEventListener('keyup', ev => { if (ev.key === ' ') touch.fire = false; if (ev.key === 'Shift') touch.aim = false; });
+addEventListener('keydown', ev => { const k = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[ev.key]; if (menuOpen) { if (k) nav(k); else if (ev.key === 'Enter') { inTap = true; try { tapFor ? (() => { const f = tapFor.fn; tapFor = null; f(); })() : pick(); } finally { inTap = false; } } else if (ev.key === 'Escape') back(); } else if (ev.key === 'Escape') page === 'scan' ? scanSkip() : openMenu(); else if (ev.key === ' ') touch.fire = true; else if (ev.key === 'Shift') touch.aim = true; else if (ev.key === 'b') touch.shield = true; else if (ev.key === 'q') swapGun(-1); else if (ev.key === 'e') swapGun(1); });
+addEventListener('keyup', ev => { if (ev.key === ' ') touch.fire = false; if (ev.key === 'Shift') touch.aim = false; if (ev.key === 'b') touch.shield = false; });
 addEventListener('pagehide', () => { keepSes(); });
 
 // ======================= Every frame =======================
@@ -456,7 +475,9 @@ function frame() {
   requestAnimationFrame(frame); const now = T(), dt = Math.min(0.05, (now - last) / 1000); fps += (1000 / Math.max(1, now - last) - fps) * 0.05; last = now;
   fit(); padTick(dt); matchTick(now);
   const play = page === 'game' && !menuOpen, up = me.alive && M.phase !== 'over', gun = G.WEAPONS[G.current()];
-  ads += ((play && up ? wantAim : 0) - ads) * Math.min(1, dt * 14); if (ads < 0.002) ads = 0;
+  // the shield: raises while you hold B, and only blocks once it is really up
+  const can = play && up && wantShield && now - me.knock > KNOCK && M.phase !== 'count'; if (can && me.up < 0.02) sfx.raise(); me.up = clamp(me.up + (can ? dt * 7 : -dt * 8), 0, 1); const sh = me.up > 0.6 && can; if (sh !== me.sh) { me.sh = sh; sendState(); }
+  ads += ((play && up && me.up < 0.05 ? wantAim : 0) - ads) * Math.min(1, dt * 14); if (ads < 0.002) ads = 0;
   if (cam.kind === 'back') setZoom(1 + ((gun.scope ? SNIPER[set.sniper] : Math.max(1.4, gun.zoom)) - 1) * (gun.scope ? (ads > 0.5 ? (ads - 0.5) * 2 : 0) : ads));
   view = page === 'game' ? makeView(now) : null; boxes = screenBoxes(now);
   // the gyro pushes the reticle ahead of your turn, then it settles back to the middle; kick throws it upward
@@ -465,12 +486,19 @@ function frame() {
   ret.x += (tx - ret.x) * e; ret.y += (ty - ret.y) * e; ret.hit = Math.max(0, (ret.hit || 0) - dt); if (!gyro.on) gyro.ry = gyro.rp = 0;
   if (play && wantFire && (gun.auto || !wasFire)) fire(); wasFire = play && wantFire; if (page === 'game') rocketTick(now); 
   Object.assign(G.s, { yaw: -gyro.yaw, pitch: gyro.pitch, ads });
-  G.updateGuns(dt, { hide: page === 'scan' || page === 'name' || (menuOpen && page === 'game') || (gun.scope && ads > 0.85), lower: up ? 0 : 1 });
+  G.updateGuns(dt, { hide: page === 'scan' || page === 'name' || (menuOpen && page === 'game') || (gun.scope && ads > 0.85), lower: up ? me.up * 0.35 : 1, shield: me.up, knock: now - me.knock < 1000 ? (now - me.knock) / 1000 : null, ghosts: play ? carried(now) : [], fov: view ? Math.atan(H / 2 / (view.f * view.k)) * 360 / Math.PI : 0 });
   if (page === 'scan') scanTick(now);
   if (page === 'game' && video.readyState >= 2 && !V.busy && now - lastLook > 45 && now - cam.changed > 60) { lastLook = now; const vw = makeView(now); if (vw) { const list = others().filter(p => p.rd && (!M.rid || p.r === M.rid)); V.look(video, vw, list, now); } }
   draw(now, dt);
 }
 if (ses.room && ses.room === room && ses.face) ses.quick = true;   // the page reloaded mid-game: skip the scan and drop back in
 if (ses.quick && ses.m) { Object.assign(M, { rid: ses.m.rid, cfg: ses.m.cfg, n: ses.m.n, phase: 'play', startAt: T() }); Object.assign(me, { hp: ses.m.hp, lv: ses.m.lv, k: ses.m.k, d: ses.m.d, alive: ses.m.hp > 0, respawnAt: ses.m.hp > 0 || ses.m.lv < 1 ? 0 : T() + 3000 }); }
+// the link never changes: if a newer build is out, fetch its files fresh and reload once
+(async () => {
+  try {
+    const v = (await (await fetch('version.txt', { cache: 'no-store' })).text()).trim(); if (!/^v\d+$/.test(v) || v === VERSION || sessionStorage.getItem('mcon-lt-up') === v || page !== 'title') return;
+    sessionStorage.setItem('mcon-lt-up', v); await Promise.all(['./', 'fonts.css', ...['main', 'cam', 'guns', 'net', 'pixel', 'vision', 'worker'].map(f => 'js/' + f + '.js')].map(f => fetch(f, { cache: 'reload' }))); if (page === 'title') location.reload();
+  } catch (_) {}
+})();
 setVideo(video); G.initGuns($('gun'), k => { ret.kick += k * Math.min(W, H) * 1.6; }); accent(); window.__up = true; frame();
 if (DEBUG) window.__LT = { V, M, me, players, set, ses, net, cam, gyro, G, ret, begin, startMatch, closeMenu, openMenu, state: () => ({ page, menuOpen, linkUp, boxes: boxes.map(b => ({ who: b.p && b.p.n, x: b.x, y: b.y, w: b.w, h: b.h, s: b.t.score, d: b.t.lastD })), ads, room }) };

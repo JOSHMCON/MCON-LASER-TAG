@@ -28,7 +28,7 @@ export const unpackCol = s => { const u = un64(s); if (u.length !== HN) throw 0;
 
 export class Vision {
   constructor() {
-    this.ready = { people: false, faces: false }; this.fail = {}; this.busy = false; this.faceBusy = false; this.tracks = []; this.nextId = 1; this.pass = 0; this.stats = { ms: 0, faceMs: 0, n: 0 };
+    this.ready = { people: false, faces: false }; this.fail = {}; this.busy = false; this.faceBusy = false; this.handBusy = false; this.tracks = []; this.nextId = 1; this.pass = 0; this.stats = { ms: 0, faceMs: 0, handMs: 0, n: 0 };
     this.cv = document.createElement('canvas'); this.cx = this.cv.getContext('2d', { willReadFrequently: true });
     this.fc = document.createElement('canvas'); this.fx = this.fc.getContext('2d', { willReadFrequently: true });
     this.wait = new Map(); this.tag = 0; this.onReady = () => {};
@@ -85,7 +85,7 @@ export class Vision {
       // overlapping duplicates
       dets.sort((a, b) => b.sc - a.sc); const keep = []; for (const d of dets) if (!keep.some(o => iou(o, d) > 0.55)) keep.push(d);
       const half = [Math.atan(view.sw / 2 / view.f), Math.atan(view.sh / 2 / view.f)];
-      this.match(keep, view, half, now); this.identify(players, now); this.lookCloser(video, view, now);
+      this.match(keep, view, half, now); this.identify(players, now); this.lookCloser(video, view, now); this.findHands(video, view, now);
     } finally { this.busy = false; }
   }
   match(dets, view, half, now) {
@@ -118,6 +118,27 @@ export class Vision {
     const [x, y, w, h] = best.v, side = Math.max(w * 0.8, Math.min(h * 0.4, w * 1.1)), sx = clamp(x + w / 2 - side / 2, 0, Math.max(0, view.vw - side)), sy = clamp(y - side * 0.12, 0, Math.max(0, view.vh - side));
     const s2 = Math.min(side, view.vw, view.vh), img = this.grab(this.fc, this.fx, video, sx, sy, s2, s2, 256, 256);
     this.ask({ type: 'face', img, size: 224 }).then(m => { this.faceBusy = false; if (m.ms) this.stats.faceMs += (m.ms - this.stats.faceMs) * 0.3; if (m.r) { best.desc = m.r.desc; best.descT = performance.now(); best.newFace = m.r.px * s2 / 256 >= 20; best.faceSeen = true; } });
+  }
+  // wrists of the people we know, one person at a time. Stored relative to their body box, so they move with it.
+  findHands(video, view, now) {
+    if (this.handBusy || !this.ready.hands) return;
+    const t = this.tracks.filter(o => o.who && o.seen === now && o.v[3] > 70 && now - (o.handT || 0) > 90).sort((a, b) => (a.handT || 0) - (b.handT || 0))[0]; if (!t) return;
+    t.handT = now; this.handBusy = true; const [x, y, w, h] = t.v;
+    // every other turn: a close-up around their hands, looking for the phone itself
+    if (t.hand && (t.turn = !t.turn)) {
+      const s = Math.min(h * 0.5, view.vh), at = now - (t.phoneSeen || -9e9) < 1200 ? t.phone : t.hand, px = clamp(x + w * (0.5 + at[0]) - s / 2, 0, Math.max(0, view.vw - s)), py = clamp(y + h * (0.5 + at[1]) - s / 2, 0, Math.max(0, view.vh - s));
+      this.ask({ type: 'phone', img: this.grab(this.fc, this.fx, video, px, py, s, s, 320, 320) }).then(m => {
+        this.handBusy = false; if (!m.r) return; const u = (px + m.r[0] * s - (x + w / 2)) / w, v = (py + m.r[1] * s - (y + h / 2)) / h, o = performance.now() - (t.phoneSeen || -9e9) < 1200 ? t.phone : null;
+        t.phone = o ? [o[0] + (u - o[0]) * 0.65, o[1] + (v - o[1]) * 0.65] : [u, v]; t.phoneSeen = performance.now(); this.stats.phones = (this.stats.phones || 0) + 1; });
+      return;
+    }
+    const side = Math.min(Math.max(w * 1.3, h * 1.08), view.vh * 1.0), sx = clamp(x + w / 2 - side / 2, 0, Math.max(0, view.vw - side)), sy = clamp(y - h * 0.04, 0, Math.max(0, view.vh - side));
+    this.ask({ type: 'hands', img: this.grab(this.fc, this.fx, video, sx, sy, side, side, 256, 256) }).then(m => {
+      this.handBusy = false; if (m.ms) this.stats.handMs += (m.ms - this.stats.handMs) * 0.3; if (!m.r) return;
+      const see = [m.r.l, m.r.r].filter(q => q[2] > 0.35 && q[0] > 0 && q[0] < 1 && q[1] > 0 && q[1] < 1); let n = 0, hx = 0, hy = 0; for (const q of see) { hx += q[0]; hy += q[1]; n++; }
+      if (n) { hx = (sx + hx / n * side - (x + w / 2)) / w; hy = (sy + hy / n * side - (y + h / 2)) / h; const o = t.hand; t.hand = o ? [o[0] + (hx - o[0]) * 0.6, o[1] + (hy - o[1]) * 0.6] : [hx, hy]; t.handSeen = performance.now(); }
+      const [fx, fz] = m.r.face, len = Math.hypot(fx, fz); if (len > 0.08) { const k = t.facing ? 0.4 : 1, f = t.facing || [0, 1]; t.facing = [f[0] + (fz / len - f[0]) * k, f[1] + (fx / len - f[1]) * k]; }   // [to the viewer's right, toward the viewer]
+    });
   }
   // evidence for each player, then give every player at most one body
   identify(players, now) {

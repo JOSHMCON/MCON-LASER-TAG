@@ -13,6 +13,7 @@ Live laser tag with your phone camera and an MCON controller. 2 to 10 players, n
 | Right trigger | FIRE | Shoot |
 | Left trigger | ZOOM | Zoom with the phone's real lenses |
 | L1 / R1 | < and > | Change gun |
+| Hold B | SHIELD | Riot shield: blocks one hit, then needs 3 seconds |
 | X | RELOAD | Reload |
 | D-pad up/down | 5X | Sniper zoom level |
 | Menu | menu icon | Pause and settings |

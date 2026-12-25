@@ -661,10 +661,12 @@ export const sfx = {
   hurt: () => { beep(190, 0.16, 'sawtooth', 0.12, 70); beep(90, 0.12, 'square', 0.06, 45); },
   die: () => { beep(420, 0.9, 'sawtooth', 0.12, 50); beep(210, 1.1, 'square', 0.06, 30); },
   spawn: () => [392, 523, 659].forEach((f, i) => setTimeout(() => beep(f, 0.12, 'sine', 0.1), i * 90)),
+  clang: () => { sfxMech(0, 1500, 0.12); sfxMech(0.03, 2700, 0.09); beep(310, 0.35, 'triangle', 0.12, 180); beep(620, 0.25, 'sine', 0.06, 420); }, raise: () => sfxMech(0, 900, 0.06),
   boom: () => { beep(70, 0.55, 'sawtooth', 0.22, 28); beep(140, 0.35, 'square', 0.1, 40); beep(45, 0.8, 'sine', 0.25, 25); },
   go: () => beep(990, 0.4, 'square', 0.07), win: () => [523, 659, 784, 1047, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.18, 'square', 0.06), i * 120))
 };
 
+let shieldFP = null, arScene = null, arCam = null; const ghosts = new Map();
 let renderer, gunRT, textRT, postScene, postCam, postMat, depthMat, accentMats = [];
 const SNAP = { value: new THREE.Vector2(160, 120) }, LOW_H = 256;
 // the aim trainer's PS1 material: per-vertex light and corners that snap to a coarse grid
@@ -734,6 +736,43 @@ function makeHands(kind, model) {
   }
 }
 
+// A clear, curved riot shield with a dark frame. Its front faces -z, like the guns.
+function makeShield(w, h) {
+  const g = new THREE.Group(), r = w * 1.15, arc = w / r, st = Math.PI - arc / 2, frame = ps1(0x22252b), trim = ps1(0xe8357f); accentMats.push(trim);
+  const curve = (rad, hh, y, m) => { const o = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, hh, 10, 1, true, st, arc), m); o.position.set(0, y, r); g.add(o); return o; };
+  const clear = (c, a) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: a, side: THREE.DoubleSide, depthWrite: false });
+  frame.side = trim.side = THREE.DoubleSide;
+  curve(r, h, 0, clear(0xbfe6ff, 0.17)); const e = h * 0.035;
+  curve(r + 0.002, e, h / 2, frame); curve(r + 0.002, e, -h / 2, frame); curve(r + 0.003, e * 0.6, h / 2 - e * 1.4, trim); curve(r + 0.003, h * 0.12, -h * 0.2, clear(0x101318, 0.28));
+  for (const s of [-1, 1]) { const a = Math.PI + s * arc / 2, o = new THREE.Mesh(new THREE.BoxGeometry(e, h + e, e), frame); o.position.set(Math.sin(a) * r, 0, r + Math.cos(a) * r); g.add(o); }
+  for (const [x, ww] of [[-0.2, 0.05], [-0.11, 0.02]]) { const o = new THREE.Mesh(new THREE.PlaneGeometry(w * ww, h * 0.8), clear(0xffffff, 0.2)); o.position.set(w * x, h * 0.05, 0.012); o.rotation.z = -0.35; g.add(o); }   // glare
+  const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128; drawMconLogo(cv.getContext('2d'), 8, 8, 110, '#ffffff'); const tx = new THREE.CanvasTexture(cv); tx.magFilter = THREE.NearestFilter;
+  const logo = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.2, w * 0.2), new THREE.MeshBasicMaterial({ map: tx, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false })); logo.position.set(0, h * 0.3, -0.008); logo.rotation.y = Math.PI; g.add(logo); g.userData.logo = logo;
+  return { g, trim };
+}
+const smooth = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+// up: 0 lowered, 1 raised. knock: seconds since it was smashed away (or null)
+function poseShield(g, up, knock, base) {
+  if (knock != null && knock < 0.7) { const k = knock / 0.7; g.visible = true; g.position.set(base[0] - k * 0.25 * base[3], base[1] + (0.5 * k - 1.9 * k * k) * base[3], base[2] + k * 0.12 * base[3]); g.rotation.set(-k * 1.6, 0, k * 2.4); return; }
+  g.visible = up > 0.01; const q = 1 - smooth(up); g.position.set(base[0] - q * 0.2 * base[3], base[1] - q * 0.75 * base[3], base[2] + q * 0.1 * base[3]); g.rotation.set(q * 0.7, 0, q * 0.35);
+}
+// what other players hold, drawn in the camera picture at their hands
+function drawGhosts(list, dt) {
+  const seen = new Set();
+  for (const o of list) {
+    seen.add(o.id); let q = ghosts.get(o.id);
+    if (!q) { const g = new THREE.Group(), s2 = makeShield(0.62, 0.92); accentMats.pop(); g.add(s2.g); const fl = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), new THREE.MeshBasicMaterial({ map: flashTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })); fl.visible = false; g.add(fl); arScene.add(g); ghosts.set(o.id, q = { g, sh: s2.g, trim: s2.trim, fl, guns: {}, up: 0, pos: null, yaw: Math.PI }); }
+    if (!q.guns[o.gun] && WEAPONS[o.gun]) { const m = makeWeaponModel(o.gun, ps1); m.traverse(c => c.layers.set(0)); q.guns[o.gun] = m; q.g.add(m); }
+    q.trim.color.set(o.color); q.up += ((o.shield ? 1 : 0) - q.up) * Math.min(1, dt * 14);
+    let d = o.yaw - q.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); q.yaw += d * Math.min(1, dt * 8);
+    q.g.visible = true; q.g.position.set(...o.pos); q.g.rotation.y = q.yaw;
+    for (const k in q.guns) { const m = q.guns[k], on = k === o.gun; m.visible = on; if (on) { m.scale.setScalar(1.25); m.position.set(q.up * 0.12, -q.up * 0.1, o.flash ? 0.05 : 0); m.rotation.x = -q.up * 0.5; } }
+    q.fl.visible = !!o.flash; if (o.flash) { q.fl.position.set(0, 0, WEAPONS[o.gun].muzzle[2] * 1.25 - 0.05); q.fl.rotation.z = Math.random() * 3; }
+    poseShield(q.sh, q.up, o.knock, [0, 0.02, -0.3, 1.6]);
+  }
+  for (const [id, q] of ghosts) if (!seen.has(id)) { q.g.visible = false; q.up = 0; }
+}
+
 export function initGuns(canvas, kick) {
   onKick = kick || onKick;
   renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, premultipliedAlpha: true });
@@ -742,6 +781,14 @@ export function initGuns(canvas, kick) {
   gunScene.add(new THREE.AmbientLight(0xffffff, 0.55));
   const gl = new THREE.DirectionalLight(0xffffff, 0.75); gl.position.set(1, 2, 1.5); gunScene.add(gl);
   gun = new THREE.Group(); gunScene.add(gun);
+  arScene = new THREE.Scene(); arCam = new THREE.PerspectiveCamera(50, 1, 0.05, 100); arScene.add(new THREE.AmbientLight(0xffffff, 0.65)); const al = new THREE.DirectionalLight(0xffffff, 0.7); al.position.set(1, 2, 2); arScene.add(al);
+  const sfp = makeShield(0.5, 0.42); shieldFP = sfp.g; shieldFP.userData.logo.rotation.y = 0; shieldFP.userData.logo.position.set(0.12, 0.115, 0.01); shieldFP.userData.logo.scale.set(0.6, 0.6, 1); gunScene.add(shieldFP);
+  {   // your left arm, strapped to the back of it
+    const glove = ps1(0xa98a66), dark = ps1(0x22252b), slv = ps1(0xe8357f); accentMats.push(slv);
+    const bx = (w, h, d, m, x, y, z, rz) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.rotation.z = rz || 0; shieldFP.add(o); return o; };
+    bx(0.02, 0.11, 0.02, dark, 0.02, -0.08, 0.05); bx(0.05, 0.085, 0.045, glove, 0.02, -0.08, 0.05); for (let i = 0; i < 4; i++) bx(0.056, 0.017, 0.03, i % 2 ? glove : ps1(0x8c6f50), 0.018, -0.05 - i * 0.02, 0.066);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.05, 0.3, 8), slv); arm.position.set(-0.13, -0.17, 0.08); arm.rotation.z = -1.05; shieldFP.add(arm); bx(0.03, 0.09, 0.09, dark, -0.012, -0.1, 0.055, -0.5);
+  }
   for (const k of ORDER) { const m = makeWeaponModel(k, ps1); makeHands(k, m); m.visible = false; gun.add(m); fpModels[k] = m; }
   flashMesh = makeFlash(); gun.add(flashMesh); flashTex.magFilter = THREE.NearestFilter;
   flashLight = new THREE.PointLight(0xffc070, 0, 0.9, 2); gun.add(flashLight);
@@ -758,7 +805,7 @@ export function initGuns(canvas, kick) {
       'float b2(vec2 a){ a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }',
       'float bayer4(vec2 a){ return b2(0.5 * a) * 0.25 + b2(a); }',
       'vec3 ps1(vec3 c, vec2 px){ c += (bayer4(mod(px, 4.0)) - 0.5) / 31.0; return floor(clamp(c, 0.0, 1.0) * 31.0 + 0.5) / 31.0; }',
-      'void main(){ vec2 px = floor(vUv * lowRes); vec4 g = texture2D(tGun, (px + 0.5) / lowRes); vec3 c = ps1(g.rgb, px); float a = clamp(g.a, 0.0, 1.0);',
+      'void main(){ vec2 px = floor(vUv * lowRes); vec4 g = texture2D(tGun, (px + 0.5) / lowRes); float a = clamp(g.a, 0.0, 1.0); vec3 c = ps1(g.rgb / max(a, 0.02), px);',
       '  vec4 t = texture2D(tText, vUv); c = mix(c, t.rgb, t.a); a = max(a, t.a);',
       '  c *= vec3(0.952, 1.008, 1.064); float L = dot(c, vec3(0.299, 0.587, 0.114)); c = mix(vec3(L), c, 1.22); c = (c - 0.5) * 1.1 + 0.5;',   // the trainer's colour grade
       '  c += mix(vec3(-0.02, 0.012, 0.045), vec3(0.035, 0.012, -0.03), smoothstep(0.15, 0.8, L));',
@@ -811,7 +858,10 @@ export function updateGuns(dt, o) {
     if ((q.trail -= dt) <= 0) { q.trail = 0.03; const m = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), new THREE.MeshBasicMaterial({ color: 0xd6d6da, transparent: true, opacity: 0.5 })); m.position.copy(q.g.position); gunScene.add(m); puffs.push({ m, life: 0.6 }); }
     if (q.t >= 1) { gunScene.remove(q.g); shells.splice(i, 1); }
   }
-  renderer.setRenderTarget(gunRT); renderer.clear(); renderer.render(gunScene, gunCam);
+  poseShield(shieldFP, o.shield || 0, o.knock, [-0.03, -0.02, -0.56, 0.5]); if (o.hide) shieldFP.visible = false;
+  renderer.setRenderTarget(gunRT); renderer.clear(); renderer.autoClear = false;
+  drawGhosts(o.ghosts || [], dt); if (o.fov && o.ghosts.length) { if (Math.abs(arCam.fov - o.fov) > 0.01 || arCam.aspect !== gunCam.aspect) { arCam.fov = o.fov; arCam.aspect = gunCam.aspect; arCam.updateProjectionMatrix(); } renderer.render(arScene, arCam); renderer.clearDepth(); }
+  renderer.render(gunScene, gunCam); renderer.autoClear = true;
   renderer.setRenderTarget(textRT); renderer.clear();
   if (gun.visible && weapon === 'pulse') {
     gunScene.overrideMaterial = depthMat; renderer.render(gunScene, gunCam); gunScene.overrideMaterial = null;
