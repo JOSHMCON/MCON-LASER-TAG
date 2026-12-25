@@ -36,7 +36,7 @@ export async function open(kind) {
 // ask for a zoom level; called every frame, sends the camera one change at a time
 export function setZoom(want) {
   if (cam.kind !== 'back' || !cam.track) return;
-  const hwWant = cam.hw ? Math.max(cam.min, Math.min(cam.max, want)) : 1, dz = want / hwWant;
+  const hwWant = cam.hw ? Math.max(cam.min, Math.min(cam.max, want)) : 1, dz = Math.max(1, want / hwWant);
   if (Math.abs(dz - cam.dz) > 0.001) { cam.dz = dz; cam.changed = performance.now(); video.style.transform = dz > 1.001 ? `scale(${dz.toFixed(3)})` : ''; }
   if (!cam.hw || cam.busy || Math.abs(hwWant - cam.zoom) < 0.03) return;
   cam.busy = true; const t = cam.track, fin = ok => { if (t !== cam.track) return; cam.busy = false; if (ok) { cam.zoom = hwWant; cam.changed = performance.now(); } else { cam.hw = false; cam.zoom = 1; } };
@@ -44,7 +44,8 @@ export function setZoom(want) {
 }
 
 // ---- gyro: how far the camera has turned (radians; yaw right +, pitch up +)
-export const gyro = { on: false, yaw: 0, pitch: 0, ry: 0, rp: 0, hist: [] };
+const Q = window.THREE.Quaternion, V3 = window.THREE.Vector3, UP = new V3(0, 1, 0), Zax = new V3(0, 0, 1);
+export const gyro = { q: new Q(), sign: 0, on: false, yaw: 0, pitch: 0, ry: 0, rp: 0, hist: [] };
 let lastT = 0;
 export function motion(ev) {
   const r = ev.rotationRate; if (!r || r.alpha == null) return;
@@ -53,10 +54,16 @@ export function motion(ev) {
   let a = typeof window.orientation === 'number' ? window.orientation : (screen.orientation ? screen.orientation.angle : 0); if (a > 180) a -= 360;
   const up = a === 90 ? x : a === -90 ? -x : a === 180 || a === -180 ? -y : y, rt = a === 90 ? -y : a === -90 ? y : a === 180 || a === -180 ? -x : x;
   gyro.on = true; gyro.ry = -up; gyro.rp = rt; gyro.yaw += gyro.ry * dt; gyro.pitch += gyro.rp * dt;
-  gyro.hist.push([now, gyro.yaw, gyro.pitch]); if (gyro.hist.length > 40) gyro.hist.shift();
+  // the same as a full 3D direction, kept level by gravity (iPhone and Android report gravity with opposite signs: whichever way is up on screen is up)
+  const z = (r.gamma || 0) * D, w = Math.hypot(x, y, z); if (w > 1e-5) gyro.q.multiply(new Q().setFromAxisAngle(new V3(x / w, y / w, z / w), w * dt));
+  const s = new Q().setFromAxisAngle(Zax, -a * D), G = ev.accelerationIncludingGravity;
+  if (G && G.x != null) { const u = new V3(G.x, G.y, G.z), sy = u.clone().applyQuaternion(s.clone().invert()).y, L = u.length(), first = !gyro.sign; if (Math.abs(sy) > 5) gyro.sign = Math.sign(sy);
+    if (gyro.sign && L > 7 && L < 12.5) { u.multiplyScalar(gyro.sign / L).applyQuaternion(gyro.q); const c = new Q().setFromUnitVectors(u, UP); gyro.q.premultiply(first ? c : new Q().slerp(c, 0.02)); } }
+  gyro.q.normalize(); gyro.hist.push([now, gyro.yaw, gyro.pitch, gyro.q.clone().multiply(s)]); if (gyro.hist.length > 40) gyro.hist.shift();
 }
 // where the camera pointed at an earlier moment (the picture on screen is always a little old)
 export function gyroAt(t) { const h = gyro.hist; for (let i = h.length - 1; i >= 0; i--) if (h[i][0] <= t) return [h[i][1], h[i][2]]; return h.length ? [h[0][1], h[0][2]] : [0, 0]; }
+export function lookAt(t) { const h = gyro.hist; for (let i = h.length - 1; i >= 0; i--) if (h[i][0] <= t) return h[i][3]; return h.length ? h[0][3] : new Q(); }
 export async function askMotion() {
   try { if (window.DeviceMotionEvent && DeviceMotionEvent.requestPermission) { if (await DeviceMotionEvent.requestPermission() !== 'granted') return false; } } catch (_) { return false; }
   removeEventListener('devicemotion', motion); addEventListener('devicemotion', motion); return true;

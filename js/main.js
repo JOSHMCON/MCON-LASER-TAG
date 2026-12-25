@@ -3,20 +3,21 @@ import { setUi, setGlow, pxText, pxTextOutlined, pxRR, pxMeasure, pxTrunc } from
 import * as G from './guns.js';
 import { Net, newRoom, cleanRoom } from './net.js';
 import { Vision, packFace, unpackFace, packCol, unpackCol } from './vision.js';
-import { cam, setVideo, open as openCam, stop as stopCam, setZoom, gyro, gyroAt, askMotion } from './cam.js';
+import { World } from './world.js';
+import { cam, lookAt, setVideo, open as openCam, stop as stopCam, setZoom, gyro, gyroAt, askMotion } from './cam.js';
 
-const VERSION = 'v002', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
+const VERSION = 'v003', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
 const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.max(a, Math.min(b, v)), T = () => performance.now();
 const video = $('feed'), uiCv = $('ui'), vis = uiCv.getContext('2d'), sfx = G.sfx;
 const C = { cyan: '#33C3FF', pink: '#E8357F', pinkD: '#8E1D4C', lime: '#A6FF3A', panel: '#1C1C1E', chip: '#0E2633', faint: '#B4B4BA', amber: '#FFC83D' };
 const COLORS = [['PINK', '#E8357F'], ['CYAN', '#33C3FF'], ['LIME', '#A6FF3A'], ['ORANGE', '#FF8A2B'], ['PURPLE', '#A66BFF'], ['YELLOW', '#FFE14A'], ['RED', '#FF4538'], ['BLUE', '#4B74FF'], ['WHITE', '#F2F2F5'], ['TEAL', '#1FD6B0']];
 // damage per bullet (a shotgun shell is 9 pellets), and how far the left trigger zooms with each gun
 const GUN = { pistol: { dmg: 20 }, rifle: { dmg: 9 }, shotgun: { dmg: 8 }, sniper: { dmg: 70 }, bazooka: { dmg: 85 }, launcher: { dmg: 60 }, pulse: { dmg: 8 } };
-const SNIPER = [3, 5, 8, 10];
+const SNIPER = [3, 5, 8, 10], LENS = [0.5, 1, 2, 3], ZOOMS = [0, 0.5, 1, 2, 3, 5, 8];   // 0 = whatever suits the gun
 
 // ======================= Saved things =======================
 const load = (st, k, d) => { try { return Object.assign(d, JSON.parse(st.getItem(k) || '{}')); } catch (_) { return d; } }, save = (st, k, v) => { try { st.setItem(k, JSON.stringify(v)); } catch (_) {} };
-const set = load(localStorage, 'mcon-lt', { name: '', color: -1, gyro: 50, vol: 100, ltdz: 0, rtdz: 0, duel: 1, sniper: 1, boxes: 1 });
+const set = load(localStorage, 'mcon-lt', { name: '', color: -1, gyro: 50, vol: 100, ltdz: 0, rtdz: 0, duel: 1, sniper: 1, boxes: 1, lens: 1, zoom: 0, map: 1 });
 if (!set.name) set.name = 'PLAYER ' + Math.floor(10 + Math.random() * 90); if (!COLORS[set.color]) set.color = Math.floor(Math.random() * COLORS.length);
 const keep = () => save(localStorage, 'mcon-lt', set);
 const ses = load(sessionStorage, 'mcon-lt', { id: '', room: '', face: null, col: null, m: null });   // this tab only: gone when it's closed
@@ -29,8 +30,8 @@ let cfg = { lives: 3, resp: 5, dmg: 1, ts: 0 };
 const me = { id: ses.id, hp: FULL_HP, lv: 3, k: 0, d: 0, r: '', alive: true, j: Date.now(), pv: 1, shield: 0, respawnAt: 0, by: '', hurt: 0, sh: false, up: 0, knock: -9e9 };
 const KNOCK = 3000, shieldFill = now => clamp((now - me.knock) / KNOCK, 0, 1);   // a knocked shield needs 3 seconds
 const M = { rid: '', phase: 'lobby', cfg: null, startAt: 0, n: 0, winner: null, lonely: 0 };   // the match. phase: lobby, count, play, over
-const players = new Map(), feed = [], marks = [], booms = [], rockets = [];
-const V = new Vision(); V.duel = !!set.duel;
+const players = new Map(), feed = [], marks = [];
+const X = new World(), V = new Vision(); V.duel = !!set.duel;
 const others = () => [...players.values()], inMatch = () => M.rid && (M.phase === 'play' || M.phase === 'count');
 const foes = () => others().filter(p => p.r === M.rid && M.rid && T() - p.last < 20000), hex = p => COLORS[p.c] ? COLORS[p.c][1] : '#fff';
 const say = (t, c, ms) => { toast = { t, c: c || '#fff', until: T() + (ms || 2200) }; }, shout = (t, c, ms) => { big = { t, c: c || C.pink, until: T() + (ms || 1200) }; };
@@ -90,7 +91,7 @@ function begin(rid, c, n, ms) {
   if (M.rid === rid) return;
   Object.assign(M, { rid, phase: 'count', cfg: c, n, startAt: T() + ms, winner: null, lonely: 0, lastN: 9 }); Object.assign(me, { hp: FULL_HP, lv: c.lives, k: 0, d: 0, alive: true, respawnAt: 0 });
   for (const p of players.values()) Object.assign(p, { hp: FULL_HP, lv: c.lives, k: 0, d: 0, alive: true, r: rid });
-  rockets.length = 0; closeMenu(); sendState(); keepSes();
+  closeMenu(); sendState(); keepSes();
 }
 function joinLate() { const p = others().find(o => o.ph === 'play' && o.r && o.mc); if (!p) return; begin(p.r, p.mc, 2, 3000); }
 function toLobby() { Object.assign(M, { rid: '', phase: 'lobby', winner: null }); me.alive = true; me.hp = FULL_HP; keepSes(); sendState(); openMenu(); }
@@ -127,7 +128,7 @@ const ret = { x: 0, y: 0, kick: 0, t: 0 }; let W = 1, H = 1, view = null, boxes 
 function makeView(at) {
   const vw = video.videoWidth, vh = video.videoHeight; if (!vw || cam.kind !== 'back') return null;
   const k = Math.max(W / vw, H / vh) * cam.dz, sw = W / k, sh = H / k, g = gyro.on && set.gyro > 0 ? gyroAt(at - 70) : [0, 0];
-  return { vw, vh, sw, sh, sx: (vw - sw) / 2, sy: (vh - sh) / 2, k, f: 0.72 * Math.max(vw, vh) * Math.max(1, cam.hw ? Math.abs(cam.zoom) : 1), yaw: g[0], pitch: g[1] };
+  return { vw, vh, sw, sh, sx: (vw - sw) / 2, sy: (vh - sh) / 2, k, f: 0.72 * Math.max(vw, vh) * (cam.hw ? Math.abs(cam.zoom) : 1), yaw: g[0], pitch: g[1], q: lookAt(at - 70) };
 }
 const toScreen = (v, x, y) => [W / 2 + Math.tan(clamp(x - v.yaw, -1.4, 1.4)) * v.f * v.k, H / 2 - Math.tan(clamp(y - v.pitch, -1.4, 1.4)) * v.f * v.k];
 function screenBoxes(now) {
@@ -152,15 +153,14 @@ function fire() {
   if (!view || (inMatch() && (M.phase !== 'play' || !me.alive)) || M.phase === 'over') return;
   if (me.up > 0.05 || !G.shoot()) return;   // both hands are on the shield
   if (T() - lastShot > 180) { lastShot = T(); net.send({ t: 'f' }); }
-  me.shield = 0; const gun = G.current(), Wp = G.WEAPONS[gun], ax = W / 2 + ret.x, ay = H / 2 + ret.y, fpx = view.f * view.k; padRumble(gun === 'rifle' || gun === 'pulse' ? 0.3 : 0.7, 70);
+  me.shield = 0; const gun = G.current(), Wp = G.WEAPONS[gun], ax = W / 2 + ret.x, ay = H / 2 + ret.y, fpx = view.f * view.k; padRumble(gun === 'rifle' || gun === 'pulse' ? 0.3 : 0.7, 70); if (!X.pic || T() - X.pic.at > 120) X.grab(video, view, T());
   if (Wp.kind !== 'hitscan') {
-    const near = under(ax, ay), dist = near ? near.b.dist : 9, secs = clamp(dist / (gun === 'bazooka' ? 26 : 16), 0.22, 0.9);
-    rockets.push({ gun, at: T() + secs * 1000, yaw: view.yaw + Math.atan((ax - W / 2) / fpx), pitch: view.pitch - Math.atan((ay - H / 2) / fpx), dist });
-    G.projectile(gun, secs, (ax - W / 2) / (H / 2) * 0.466, -(ay - H / 2) / (H / 2) * 0.466); return;
+    const near = under(ax, ay), h = X.hit(aimDir(ax, ay)), body = near && near.b, p = body ? aimDir(ax, ay).multiplyScalar(body.dist) : h.p, n = body ? p.clone().normalize().negate() : h.n, far = p.length();
+    X.shell(gun, muzzle(), p, n, clamp(far / (gun === 'bazooka' ? 14 : 10), 0.22, 1.3), q => blast(gun, q, n, !!body), body ? (body.t.stuck = body.t.stuck || [(ax - body.x) / body.w, (ay - body.y) / body.h], body.t) : null); return;
   }
   const deg = (Wp.scope ? Wp.spread * (1 - ads) : Wp.spread * (1 - 0.7 * ads)) * 0.7, got = new Map(); let blank = null;
   for (let i = 0; i < Wp.pellets; i++) {
-    const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * deg * Math.PI / 180 * fpx, h = under(ax + Math.cos(a) * r, ay + Math.sin(a) * r); if (!h) continue;
+    const a = Math.random() * 6.283, r = Math.sqrt(Math.random()) * deg * Math.PI / 180 * fpx, sx = ax + Math.cos(a) * r, sy = ay + Math.sin(a) * r, h = under(sx, sy); stick(gun, sx, sy, h && h.b); if (!h) continue;
     if (!h.b.p) { blank = h; continue; } const o = got.get(h.b.p) || { d: 0, head: false }; o.d += GUN[gun].dmg * (h.head ? 1.5 : 1); o.head = o.head || h.head; got.set(h.b.p, o);
   }
   for (const [p, o] of got) strike(p, o.d, gun, o.head && Wp.pellets === 1, ax, ay);
@@ -174,14 +174,30 @@ function carried(now) {
     out.push({ id: p.id, gun: p.g || 'pistol', color: hex(p), shield: p.sh, knock: p.knock && now - p.knock < 1000 ? (now - p.knock) / 1000 : null, flash: now - (p.shot || -9e9) < 70, yaw: Math.atan2(-f[0], -f[1]), pos: [(X - W / 2) / F * d, -(Y - H / 2) / F * d, -d] }); }
   return out;
 }
-function rocketTick(now) {
-  for (let i = rockets.length - 1; i >= 0; i--) { const r = rockets[i]; if (now < r.at) continue; rockets.splice(i, 1); if (!view) continue;
-    sfx.boom(); padRumble(1, 200); booms.push({ yaw: r.yaw, pitch: r.pitch, dist: r.dist, t: 0 }); const R = r.gun === 'bazooka' ? 2.6 : 2.1;
-    for (const b of boxes) if (b.p) { const [x, y] = toScreen(view, r.yaw, r.pitch), m = b.dist / (view.f * view.k), dx = Math.max(0, Math.abs(x - (b.x + b.w / 2)) - b.w * 0.35) * m, dy = Math.max(0, b.y - y, y - b.y - b.h) * m, d = Math.hypot(dx, dy); if (d < R) strike(b.p, GUN[r.gun].dmg * (1 - 0.7 * d / R), r.gun, false, b.x + b.w / 2, b.y + b.h * 0.3); }
-  }
+// ---- shots land in the real world (world.js). Directions and points are in the map's own frame, with you at its middle
+const aimDir = (x, y) => new THREE.Vector3((x - W / 2) / (view.f * view.k), (H / 2 - y) / (view.f * view.k), -1).normalize().applyQuaternion(view.q), muzzle = () => G.muzzleFrom(H / 2 / (view.f * view.k)).applyQuaternion(view.q);
+function stick(gun, x, y, body) {
+  if (body) { const p = aimDir(x, y).multiplyScalar(body.dist), t = body.t; if (!t.stuck) t.stuck = [(x - body.x) / body.w, (y - body.y) / body.h]; X.spike(gun, muzzle(), p, p.clone().normalize().negate(), t); return; }
+  const h = X.hit(aimDir(x, y)); X.spike(gun, muzzle(), h.p, h.n, null);
 }
+// spikes in a person ride along with them. undefined = that person is gone
+function onBody(t) { if (!V.tracks.includes(t)) return undefined; const b = boxes.find(o => o.t === t); return b && t.stuck ? aimDir(b.x + b.w * t.stuck[0], b.y + b.h * t.stuck[1]).multiplyScalar(b.dist) : null; }
+function blast(gun, p, n, body) {
+  if (!view) return; const R = gun === 'bazooka' ? 2.6 : 2.1; X.explode(p, n, gun === 'bazooka' ? 1.2 : 0.9, view, body); padRumble(1, 200); const v = p.clone().applyQuaternion(view.q.clone().invert()), z = -v.z; if (z < 0.05) return; const F = view.f * view.k, x = W / 2 + v.x / z * F, y = H / 2 - v.y / z * F;
+  for (const b of boxes) if (b.p) { const m = b.dist / F, dx = Math.max(0, Math.abs(x - (b.x + b.w / 2)) - b.w * 0.35) * m, dy = Math.max(0, b.y - y, y - b.y - b.h) * m, dz = Math.max(0, Math.abs(b.dist - z) - b.dist * 0.25), d = Math.hypot(dx, dy, dz); if (d < R) strike(b.p, GUN[gun].dmg * (1 - 0.7 * d / R), gun, false, b.x + b.w / 2, b.y + b.h * 0.3); }
+}
+const share01 = () => boxes.map(b => ({ x: b.x / W, y: b.y / H, w: b.w / W, h: b.h / H, dist: b.dist }));   // people as parts of the screen
+// the map needs memory. If the page died while it was starting up, leave it off next time
+const guard = { t: 0, set(v) { try { v ? localStorage.setItem('mcon-lt-map', v) : localStorage.removeItem('mcon-lt-map'); } catch (_) {} }, get() { try { return localStorage.getItem('mcon-lt-map'); } catch (_) { return null; } } };
+if (guard.get()) { guard.set(''); set.map = 0; keep(); setTimeout(() => say('WORLD MAP TURNED OFF: IT WAS TOO MUCH FOR THIS PHONE', C.amber, 5000), 800); }
+function mapTick(now) {
+  X.show = set.map === 2; if (!set.map) { if (X.w) { X.stop(); guard.set(''); guard.t = 0; } return; }
+  if (!X.w && !X.fail && page === 'game' && V.ready.people && (V.ready.faces || V.fail.faces) && (V.ready.hands || V.fail.hands)) { guard.set('1'); X.start(); }
+  if (X.ready && !guard.t && X.stats.n > 0) guard.t = now; if (guard.t > 0 && now - guard.t > 8000) { guard.set(''); guard.t = -1; } if (X.fail && guard.t >= 0) { guard.set(''); guard.t = -1; }
+}
+const lensText = v => v + 'X' + (cam.kind === 'back' && v < (cam.hw ? cam.min : 1) - 0.01 ? ' N/A' : ''), setLens = d => { set.lens = clamp(set.lens + d, 0, LENS.length - 1); keep(); lensName = T() + 1300; sfx.tick(); };
 function swapGun(d) { G.cycle(d); sfxName = T() + 1300; sendState(); }
-let sfxName = 0, lastShot = 0, wantShield = false;
+let sfxName = 0, lensName = 0, lastShot = 0, wantShield = false;
 const accent = () => G.setAccent(COLORS[set.color][1]);
 
 // ======================= Controller =======================
@@ -207,6 +223,7 @@ function padTick(dt) {
       if (edge(9)) start(); if (edge(4)) swapGun(-1); if (edge(5)) swapGun(1); if (edge(2)) G.reload();
       if (page === 'scan' && edge(1)) scanSkip(); else if (page === 'game' && b[1] && !noB) sh = true;
       if (G.current() === 'sniper' && (edge(12) || edge(13))) { set.sniper = clamp(set.sniper + (edge(12) ? 1 : -1), 0, SNIPER.length - 1); keep(); sfx.tick(); }
+      if (page === 'game' && (edge(14) || edge(15))) setLens(edge(15) ? 1 : -1);
     }
     if (!b[1]) noB = false; else if (menuOpen || page !== 'game') noB = true;   // the B that closed a menu must be let go first
     prev = b;
@@ -225,11 +242,14 @@ function menu() {
   if (sub === 'settings') return { title: 'SETTINGS', items: [
     slider('GYRO AIM', 'gyro', 0, 100, 5), slider('VOLUME', 'vol', 0, 100, 5, () => G.setVolume(set.vol / 100)),
     choice('SNIPER ZOOM', () => SNIPER[set.sniper] + 'X', d => { set.sniper = (set.sniper + d + SNIPER.length) % SNIPER.length; keep(); }),
+    choice('NORMAL LENS', () => lensText(LENS[set.lens]), d => { set.lens = (set.lens + d + LENS.length) % LENS.length; keep(); }), choice('ZOOM LENS', () => set.zoom ? lensText(ZOOMS[set.zoom]) : 'AUTO', d => { set.zoom = (set.zoom + d + ZOOMS.length) % ZOOMS.length; keep(); }),
+    choice('WORLD MAP', () => X.fail ? 'FAILED' : ['OFF', 'ON', 'SHOW IT'][set.map], d => { set.map = (set.map + d + 3) % 3; keep(); }),
     slider('LT DEAD ZONE', 'ltdz', 0, 40, 5), slider('RT DEAD ZONE', 'rtdz', 0, 40, 5),
     choice('1V1 ASSIST', () => set.duel ? 'ON' : 'OFF', () => { set.duel = set.duel ? 0 : 1; V.duel = !!set.duel; keep(); }),
     choice('PLAYER BOXES', () => set.boxes ? 'ON' : 'OFF', () => { set.boxes = set.boxes ? 0 : 1; keep(); }),
     btn('BACK', back)] };
-  if (sub === 'help') return { title: 'HOW TO PLAY', items: [btn('GOT IT', back, true)], text: !pad ? ['FIRE BUTTON     SHOOT', 'ZOOM BUTTON     HOLD TO ZOOM', 'SHIELD BUTTON   HOLD TO BLOCK', '< AND >         CHANGE GUN', 'TURN THE PHONE  AIM', '', 'CONNECT AN MCON AND THE BUTTONS', 'ON THE SCREEN GO AWAY.', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO IT KNOWS WHO IS WHO.'] : ['RIGHT TRIGGER   SHOOT', 'LEFT TRIGGER    ZOOM', 'L1 / R1         CHANGE GUN', 'HOLD B          RIOT SHIELD', 'X               RELOAD', 'D-PAD UP/DOWN   SNIPER ZOOM', 'MENU BUTTON     THIS MENU', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO THE CAMERA KNOWS WHO', 'YOU ARE SHOOTING AT.'] };
+  if (sub === 'help') return { title: 'HOW TO PLAY', items: [btn('GOT IT', back, true)], text: !pad ? ['FIRE BUTTON     SHOOT', 'ZOOM BUTTON     HOLD TO ZOOM', 'SHIELD BUTTON   HOLD TO BLOCK', '< AND >         CHANGE GUN', 'TURN THE PHONE  AIM', '', 'CONNECT AN MCON AND THE BUTTONS', 'ON THE SCREEN GO AWAY.', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO IT KNOWS WHO IS WHO.'] : ['RIGHT TRIGGER   SHOOT', 'LEFT TRIGGER    ZOOM', 'L1 / R1         CHANGE GUN', 'HOLD B          RIOT SHIELD', 'X               RELOAD', 'D-PAD UP/DOWN   SNIPER ZOOM',
+    'D-PAD SIDES     CHANGE LENS', 'MENU BUTTON     THIS MENU', '', 'EVERYONE SCANS THEIR FACE TO', 'JOIN, SO THE CAMERA KNOWS WHO', 'YOU ARE SHOOTING AT.'] };
   if (sub === 'invite') return { title: 'INVITE FRIENDS', qr: true, items: [btn('SEND THE LINK', share, true), btn('COPY LINK', copy), btn('BACK', back)] };
   if (page === 'title') return { title: 'MCON LASER TAG', desc: room ? 'YOU ARE INVITED TO A GAME' : 'LIVE LASER TAG · 2 TO 10 PLAYERS', items: [
     btn(room ? 'JOIN THE GAME' : 'NEW GAME', () => withTap(goScan), true), choice('NAME', () => set.name, () => editName()), choice('COLOR', () => COLORS[set.color][0], d => { set.color = (set.color + d + COLORS.length) % COLORS.length; keep(); accent(); }),
@@ -302,7 +322,7 @@ function scanDone() {
   me.pv = Date.now() % 1e9; toGame();
 }
 async function toGame() { page = 'game'; keepSes(); sendState(); sendProfile(); sfx.spawn(); if (M.rid && M.phase === 'play') closeMenu(); else openMenu(); await backCam(); }
-async function backCam() { V.reset(); try { await openCam('back'); } catch (_) { say('THE BACK CAMERA DID NOT START. RELOAD TO TRY AGAIN', C.pink, 6000); } }
+async function backCam() { V.reset(); X.clear(); try { await openCam('back'); } catch (_) { say('THE BACK CAMERA DID NOT START. RELOAD TO TRY AGAIN', C.pink, 6000); } }
 
 // ======================= Drawing (one pixel canvas, same grid and glow as the aim trainer) =======================
 const off = document.createElement('canvas'), c = off.getContext('2d'), lightCv = document.createElement('canvas'), L = lightCv.getContext('2d');
@@ -394,7 +414,6 @@ function drawWorld(now, dt) {
     if (dead) pxTextOutlined(c, p.r !== M.rid ? 'NOT PLAYING' : p.lv > 0 ? 'DOWN' : 'OUT', cx, ty + 6, 1, 'mono', C.pink, '#000');
     else { bar(cx - (bw >> 1), ty + 2, bw, 5, p.hp / FULL_HP); if (M.rid) { const n = Math.min(M.cfg.lives, 10); hearts(Math.round(cx - n * 2.5), ty + 9, p.lv, n, col); } }
   }
-  for (let i = booms.length - 1; i >= 0; i--) { const b = booms[i]; b.t += dt / 0.55; if (b.t >= 1 || !view) { booms.splice(i, 1); continue; } const [sx, sy] = toScreen(view, b.yaw, b.pitch), R = clamp(2.4 / b.dist * view.f * view.k * k, 14, 120) * Math.pow(b.t, 0.4); for (const [q, col] of [[1, C.pink], [0.72, '#FF8A2B'], [0.42, '#FFF0C0']]) { c.globalAlpha = (1 - b.t) * 0.85; const r = R * q; pxRR(c, sx * k - r, sy * k - r, r * 2, r * 2, r, col, 2); pxRR(L, sx * k - r, sy * k - r, r * 2, r * 2, r, col, 2); } c.globalAlpha = 1; }
   for (let i = marks.length - 1; i >= 0; i--) { const m = marks[i]; m.life -= dt; if (m.life <= 0) { marks.splice(i, 1); continue; } c.globalAlpha = Math.min(1, m.life / 0.35); pxTextOutlined(c, m.t, Math.round(m.x * k + 16), Math.round(m.y * k - 14 - (1 - m.life) * 18), 1, 'wide', m.c, '#000', 'rgba(0,0,0,.5)'); c.globalAlpha = 1; }
 }
 function drawCross() {
@@ -416,7 +435,7 @@ function drawHud(now) {
     const f = foes().filter(p => p.lv > 0).length; const st = f + ' LEFT  ' + me.k + (me.k === 1 ? ' TAG' : ' TAGS'); pxRR(c, ix + 21, iy + 1, pxMeasure(st, 'mono') + 12, 15, 5, 'rgba(0,0,0,.72)'); pxText(c, st, ix + 27, iy + 9, 1, 'mono', '#fff');
   } else pill('PRACTICE  ·  ' + (pad ? 'MENU BUTTON' : 'TAP THE MENU') + ' FOR LOBBY', UI.W / 2, iy + 8, 'mono', C.cyan);
   feed.filter(f => now < f.until).forEach((f, i) => pxTextOutlined(c, f.t, UI.W - ix - Math.round(pxMeasure(f.t, 'mono') / 2) - 2, iy + 8 + i * 11, 1, 'mono', f.c, '#000'));
-  if (now < sfxName) pill(G.WEAPONS[G.current()].name, UI.W / 2, UI.H * 0.84, 'wide', '#fff');
+  if (now < lensName) pill(lensText(LENS[set.lens]) + ' LENS', UI.W / 2, UI.H * 0.84, 'wide', '#fff'); else if (now < sfxName) pill(G.WEAPONS[G.current()].name, UI.W / 2, UI.H * 0.84, 'wide', '#fff');
   if (cam.kind === 'back' && !V.ready.people) pill(V.fail.people ? 'PLAYER TRACKING FAILED. RELOAD THE PAGE' : 'LOADING PLAYER TRACKING...', UI.W / 2, iy + 28, 'mono', C.amber);
   if (page !== 'title' && !linkUp && now - linkSince > 4000) pill('NO CONNECTION. TRYING AGAIN...', UI.W / 2, iy + 46, 'mono', C.pink);
   if (!pad) {   // finger controls: only here while no controller is connected
@@ -424,6 +443,7 @@ function drawHud(now) {
     const R = UI.W - ix, B = UI.H - iy, up = M.rid ? 48 : 0, scope = G.current() === 'sniper';
     tb('fire', 'FIRE', R - 46, B - 46, 46, 46); tb('aim', 'ZOOM', ix, B - up - 42, 42, 42); tb('shield', 'SHIELD', R - 96, B - 34, 44, 34);
     tb('gunL', '<', R - 46, B - 78, 21, 24, () => swapGun(-1)); tb('gunR', '>', R - 21, B - 78, 21, 24, () => swapGun(1));
+    tb('wide', LENS[set.lens] + 'X', ix, B - up - 72, 42, 24, () => { set.lens = (set.lens + 1) % LENS.length; setLens(0); });
     if (scope) tb('lens', SNIPER[set.sniper] + 'X', ix + 50, B - up - 24, 30, 24, () => { set.sniper = (set.sniper + 1) % SNIPER.length; keep(); });
     if (G.current() === 'pulse') tb('load', 'RELOAD', R - 96, B - 64, 44, 24, () => G.reload());
   }
@@ -442,7 +462,7 @@ function draw(now, dt) {
   if (page === 'title') pxText(c, VERSION, UI.W - 8, UI.H - 7, 1, 'mono', 'rgba(255,255,255,.45)', 'right');
   if (now < toast.until) pill(toast.t, UI.W / 2, Math.round(UI.H * (menuOpen ? 0.95 : 0.74)) - (menuOpen ? 3 : 0), 'mono', toast.c);
   if (tapFor) { UI.rows = []; c.fillStyle = 'rgba(0,0,0,.9)'; c.fillRect(0, 0, UI.W, UI.H); L.clearRect(0, 0, UI.W, UI.H); if (now % 1000 < 720) pxText(c, tapFor.t[0], UI.W / 2, UI.H / 2 - 9, 1, 'wide', '#fff', 'center'); pxText(c, tapFor.t[1], UI.W / 2, UI.H / 2 + 8, 1, 'mono', C.cyan, 'center'); }
-  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS HANDS ${s.handMs.toFixed(0)}MS ${V.backend || ''} Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
+  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS HANDS ${s.handMs.toFixed(0)}MS ${V.backend || ''} MAP ${X.fail ? 'FAIL' : X.stats.ms.toFixed(0) + 'MS'} FLOOR ${(X.stats.floor * 100).toFixed(0)}% Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
   setGlow(null); let src = lightCv; for (const g of gs) { g.c.clearRect(0, 0, g.cv.width, g.cv.height); g.c.drawImage(src, 0, 0, g.cv.width, g.cv.height); src = g.cv; }
   const v = vis; v.globalCompositeOperation = 'source-over'; v.globalAlpha = 1; v.clearRect(0, 0, UI.W, UI.H); const dim = page === 'title' || page === 'name' ? 0 : menuOpen ? 0.35 : 0;
   if (dim) { v.fillStyle = `rgba(0,0,0,${dim})`; v.fillRect(0, 0, UI.W, UI.H); }
@@ -478,15 +498,16 @@ function frame() {
   // the shield: raises while you hold B, and only blocks once it is really up
   const can = play && up && wantShield && now - me.knock > KNOCK && M.phase !== 'count'; if (can && me.up < 0.02) sfx.raise(); me.up = clamp(me.up + (can ? dt * 7 : -dt * 8), 0, 1); const sh = me.up > 0.6 && can; if (sh !== me.sh) { me.sh = sh; sendState(); }
   ads += ((play && up && me.up < 0.05 ? wantAim : 0) - ads) * Math.min(1, dt * 14); if (ads < 0.002) ads = 0;
-  if (cam.kind === 'back') setZoom(1 + ((gun.scope ? SNIPER[set.sniper] : Math.max(1.4, gun.zoom)) - 1) * (gun.scope ? (ads > 0.5 ? (ads - 0.5) * 2 : 0) : ads));
+  const base = LENS[set.lens]; if (cam.kind === 'back') setZoom(base + ((gun.scope ? SNIPER[set.sniper] : ZOOMS[set.zoom] || base * Math.max(1.4, gun.zoom)) - base) * (gun.scope ? (ads > 0.5 ? (ads - 0.5) * 2 : 0) : ads));
   view = page === 'game' ? makeView(now) : null; boxes = screenBoxes(now);
   // the gyro pushes the reticle ahead of your turn, then it settles back to the middle; kick throws it upward
   const f = view ? view.f * view.k : W, g = set.gyro / 50, lim = Math.min(W, H) * 0.2, soft = 1 - 0.55 * ads, e = Math.min(1, dt * 10); ret.t += dt; ret.kick = Math.max(0, ret.kick - ret.kick * dt * 9);
   const breathe = ads * Math.min(W, H) * 0.006 * (gun.scope ? 1.6 : 0.6), tx = clamp(gyro.ry * f * 0.09 * g * soft, -lim, lim) + Math.sin(ret.t * 1.3) * breathe, ty = clamp(-gyro.rp * f * 0.09 * g * soft, -lim, lim) + Math.sin(ret.t * 2.1) * breathe - ret.kick;
   ret.x += (tx - ret.x) * e; ret.y += (ty - ret.y) * e; ret.hit = Math.max(0, (ret.hit || 0) - dt); if (!gyro.on) gyro.ry = gyro.rp = 0;
-  if (play && wantFire && (gun.auto || !wasFire)) fire(); wasFire = play && wantFire; if (page === 'game') rocketTick(now); 
+  if (play && wantFire && (gun.auto || !wasFire)) fire(); wasFire = play && wantFire; 
+  mapTick(now); if (view && !menuOpen && video.readyState >= 2 && now - cam.changed > 60) { const ppl = share01(); X.follow(video, view, ppl, now); if (ads < 0.05) X.look(video, view, ppl, now); } if (view) X.tick(dt, view, onBody);
   Object.assign(G.s, { yaw: -gyro.yaw, pitch: gyro.pitch, ads });
-  G.updateGuns(dt, { hide: page === 'scan' || page === 'name' || (menuOpen && page === 'game') || (gun.scope && ads > 0.85), lower: up ? me.up * 0.35 : 1, shield: me.up, knock: now - me.knock < 1000 ? (now - me.knock) / 1000 : null, ghosts: play ? carried(now) : [], fov: view ? Math.atan(H / 2 / (view.f * view.k)) * 360 / Math.PI : 0 });
+  G.updateGuns(dt, { hide: page === 'scan' || page === 'name' || (menuOpen && page === 'game') || (gun.scope && ads > 0.85), lower: up ? me.up * 0.35 : 1, shield: me.up, knock: now - me.knock < 1000 ? (now - me.knock) / 1000 : null, ghosts: play ? carried(now) : [], world: view && !menuOpen ? X.scene : null, fov: view ? Math.atan(H / 2 / (view.f * view.k)) * 360 / Math.PI : 0 });
   if (page === 'scan') scanTick(now);
   if (page === 'game' && video.readyState >= 2 && !V.busy && now - lastLook > 45 && now - cam.changed > 60) { lastLook = now; const vw = makeView(now); if (vw) { const list = others().filter(p => p.rd && (!M.rid || p.r === M.rid)); V.look(video, vw, list, now); } }
   draw(now, dt);
@@ -497,8 +518,8 @@ if (ses.quick && ses.m) { Object.assign(M, { rid: ses.m.rid, cfg: ses.m.cfg, n: 
 (async () => {
   try {
     const v = (await (await fetch('version.txt', { cache: 'no-store' })).text()).trim(); if (!/^v\d+$/.test(v) || v === VERSION || sessionStorage.getItem('mcon-lt-up') === v || page !== 'title') return;
-    sessionStorage.setItem('mcon-lt-up', v); await Promise.all(['./', 'fonts.css', ...['main', 'cam', 'guns', 'net', 'pixel', 'vision', 'worker'].map(f => 'js/' + f + '.js')].map(f => fetch(f, { cache: 'reload' }))); if (page === 'title') location.reload();
+    sessionStorage.setItem('mcon-lt-up', v); await Promise.all(['./', 'fonts.css', ...['main', 'cam', 'world', 'depth', 'guns', 'net', 'pixel', 'vision', 'worker'].map(f => 'js/' + f + '.js')].map(f => fetch(f, { cache: 'reload' }))); if (page === 'title') location.reload();
   } catch (_) {}
 })();
 setVideo(video); G.initGuns($('gun'), k => { ret.kick += k * Math.min(W, H) * 1.6; }); accent(); window.__up = true; frame();
-if (DEBUG) window.__LT = { V, M, me, players, set, ses, net, cam, gyro, G, ret, begin, startMatch, closeMenu, openMenu, state: () => ({ page, menuOpen, linkUp, boxes: boxes.map(b => ({ who: b.p && b.p.n, x: b.x, y: b.y, w: b.w, h: b.h, s: b.t.score, d: b.t.lastD })), ads, room }) };
+if (DEBUG) window.__LT = { V, X, view: () => view, aimDir, M, me, players, set, ses, net, cam, gyro, G, ret, begin, startMatch, closeMenu, openMenu, state: () => ({ page, menuOpen, linkUp, boxes: boxes.map(b => ({ who: b.p && b.p.n, x: b.x, y: b.y, w: b.w, h: b.h, s: b.t.score, d: b.t.lastD })), ads, room }) };

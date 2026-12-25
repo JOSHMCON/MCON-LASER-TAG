@@ -679,63 +679,6 @@ function ps1(color) {
   return m;
 }
 
-// First-person hands: tactical gloves, with a sleeve in your player colour.
-// grip = where the right hand holds; fore = where the left hand supports (part: follows a moving part such as the pump)
-const HOLD = {
-  pistol:   { grip: [0, -0.13, 0.07], tilt: 0.22, w: 0.055, trig: [0, -0.096, -0.01], fore: [-0.004, -0.15, 0.06], cup: true },
-  rifle:    { grip: [0, -0.085, 0.045], tilt: 0.3, w: 0.045, trig: [0, -0.048, 0], fore: [0, -0.03, -0.36], fw: 0.066 },
-  shotgun:  { grip: [0, -0.06, 0.13], tilt: 0.7, w: 0.05, trig: [0, -0.04, 0.05], fore: [0, -0.005, 0.0], fw: 0.066, part: 'pump' },
-  sniper:   { grip: [0, -0.085, 0.08], tilt: 0.3, w: 0.045, trig: [0, -0.045, 0.045], fore: [0, -0.03, -0.17], fw: 0.057 },
-  bazooka:  { grip: [0, -0.12, -0.04], tilt: 0.2, w: 0.04, trig: [0, -0.085, -0.075], fore: [0, -0.12, -0.32], fist: true },
-  launcher: { grip: [0, -0.1, 0.08], tilt: 0.3, w: 0.045, trig: [0, -0.055, 0.015], fore: [0, -0.08, -0.3], fist: true },
-  pulse:    { grip: [0, -0.11, -0.16], tilt: 0.25, w: 0.04, trig: [0, -0.07, -0.215], fore: [0, -0.04, -0.33], fw: 0.066 }
-};
-function makeHands(kind, model) {
-  const H = HOLD[kind], glove = ps1(0xa98a66), gloveD = ps1(0x8c6f50), pad = ps1(0x3a3d45), sleeve = ps1(0xe8357f), cuff = ps1(0x22252b);
-  accentMats.push(sleeve);
-  const add = (p, w, h, d, m, x, y, z, rx, ry, rz) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.rotation.set(rx || 0, ry || 0, rz || 0); p.add(o); return o; };
-  // forearm from the wrist to a point off screen
-  const arm = (p, a, b) => {
-    const A = new THREE.Vector3(...a), D = new THREE.Vector3(...b).sub(A), len = D.length(), g = new THREE.Group();
-    g.position.copy(A); g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), D.clone().normalize()); p.add(g);
-    const cy = (r1, r2, l, y, m) => { const o = new THREE.Mesh(new THREE.CylinderGeometry(r2, r1, l, 8), m); o.position.y = y; g.add(o); };
-    cy(0.03, 0.034, 0.07, 0.02, glove); cy(0.039, 0.039, 0.028, 0.062, cuff); cy(0.042, 0.062, len - 0.07, 0.07 + (len - 0.07) / 2, sleeve);
-  };
-  // a hand closed round an upright grip. side: 1 = right hand, -1 = left hand
-  const fist = (pos, tilt, w, side, trig, armTo) => {
-    const g = new THREE.Group(); g.position.set(...pos); g.rotation.x = tilt; model.add(g);
-    const hw = w / 2;
-    add(g, 0.026, 0.092, 0.078, glove, side * (hw + 0.013), 0.004, 0.012);              // palm
-    add(g, w + 0.03, 0.086, 0.024, glove, side * 0.006, 0.002, 0.05);                   // heel of the hand
-    add(g, 0.01, 0.05, 0.05, pad, side * (hw + 0.029), 0.012, 0.012);                   // knuckle guard
-    for (let i = trig ? 1 : 0; i < 4; i++) {                                            // fingers round the front
-      const y = 0.036 - i * 0.024;
-      add(g, w + 0.044, 0.021, 0.024, i % 2 ? gloveD : glove, side * 0.004, y, -0.046);
-      add(g, 0.02, 0.021, 0.05, i % 2 ? gloveD : glove, -side * (hw + 0.01), y, -0.02);
-    }
-    add(g, 0.021, 0.023, 0.078, glove, -side * (hw + 0.012), 0.05, 0.004, 0.12, side * 0.1, 0);   // thumb
-    if (trig) add(model, 0.018, 0.019, 0.075, gloveD, side * (hw + 0.006), trig[1] + 0.004, trig[2] + 0.022, 0.06, side * 0.16, 0);   // trigger finger
-    arm(model, [pos[0] + side * 0.018, pos[1] - 0.045, pos[2] + 0.07], armTo);
-  };
-  fist(H.grip, H.tilt, H.w, 1, H.trig, [0.1, -0.42, H.grip[2] + 0.5]);
-  if (H.fist) fist(H.fore, 0.1, 0.04, -1, null, [-0.3, -0.42, H.fore[2] + 0.42]);
-  else if (H.cup) {   // two-handed pistol hold: the left hand wraps the right
-    const g = new THREE.Group(); g.position.set(...H.fore); g.rotation.x = 0.22; model.add(g);
-    add(g, 0.028, 0.08, 0.078, gloveD, -0.055, 0, 0.0);
-    for (let i = 0; i < 3; i++) add(g, 0.1, 0.021, 0.022, i % 2 ? glove : gloveD, -0.008, 0.014 - i * 0.024, -0.062);
-    add(g, 0.021, 0.022, 0.08, glove, -0.053, 0.052, -0.012, 0.1, -0.12, 0);
-    arm(model, [-0.055, H.fore[1] - 0.03, H.fore[2] + 0.04], [-0.3, -0.42, 0.42]);
-  } else {   // palm under the fore-end, fingers up the far side, thumb up the near side
-    const g = new THREE.Group(); g.position.set(...H.fore); (H.part ? model.userData.anim[H.part] : model).add(g);
-    const hw = H.fw / 2;
-    add(g, H.fw + 0.03, 0.024, 0.1, glove, 0, -0.036, 0.0);
-    for (let i = 0; i < 4; i++) add(g, 0.02, 0.054, 0.022, i % 2 ? gloveD : glove, hw + 0.011, -0.01, -0.036 + i * 0.025);
-    add(g, 0.021, 0.058, 0.026, glove, -hw - 0.011, -0.012, -0.012, -0.25);
-    add(g, 0.023, 0.03, 0.07, gloveD, -hw - 0.01, -0.034, 0.024);
-    const holder = { add: o => g.add(o) }; arm(holder, [-0.03, -0.05, 0.045], [-0.26, -0.36, 0.45]);
-  }
-}
-
 // A clear, curved riot shield with a dark frame. Its front faces -z, like the guns.
 function makeShield(w, h) {
   const g = new THREE.Group(), r = w * 1.15, arc = w / r, st = Math.PI - arc / 2, frame = ps1(0x22252b), trim = ps1(0xe8357f); accentMats.push(trim);
@@ -783,13 +726,7 @@ export function initGuns(canvas, kick) {
   gun = new THREE.Group(); gunScene.add(gun);
   arScene = new THREE.Scene(); arCam = new THREE.PerspectiveCamera(50, 1, 0.05, 100); arScene.add(new THREE.AmbientLight(0xffffff, 0.65)); const al = new THREE.DirectionalLight(0xffffff, 0.7); al.position.set(1, 2, 2); arScene.add(al);
   const sfp = makeShield(0.5, 0.42); shieldFP = sfp.g; shieldFP.userData.logo.rotation.y = 0; shieldFP.userData.logo.position.set(0.12, 0.115, 0.01); shieldFP.userData.logo.scale.set(0.6, 0.6, 1); gunScene.add(shieldFP);
-  {   // your left arm, strapped to the back of it
-    const glove = ps1(0xa98a66), dark = ps1(0x22252b), slv = ps1(0xe8357f); accentMats.push(slv);
-    const bx = (w, h, d, m, x, y, z, rz) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.rotation.z = rz || 0; shieldFP.add(o); return o; };
-    bx(0.02, 0.11, 0.02, dark, 0.02, -0.08, 0.05); bx(0.05, 0.085, 0.045, glove, 0.02, -0.08, 0.05); for (let i = 0; i < 4; i++) bx(0.056, 0.017, 0.03, i % 2 ? glove : ps1(0x8c6f50), 0.018, -0.05 - i * 0.02, 0.066);
-    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.05, 0.3, 8), slv); arm.position.set(-0.13, -0.17, 0.08); arm.rotation.z = -1.05; shieldFP.add(arm); bx(0.03, 0.09, 0.09, dark, -0.012, -0.1, 0.055, -0.5);
-  }
-  for (const k of ORDER) { const m = makeWeaponModel(k, ps1); makeHands(k, m); m.visible = false; gun.add(m); fpModels[k] = m; }
+  for (const k of ORDER) { const m = makeWeaponModel(k, ps1); m.visible = false; gun.add(m); fpModels[k] = m; }
   flashMesh = makeFlash(); gun.add(flashMesh); flashTex.magFilter = THREE.NearestFilter;
   flashLight = new THREE.PointLight(0xffc070, 0, 0.9, 2); gun.add(flashLight);
   const rt = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true };
@@ -826,7 +763,7 @@ export const ammoLeft = () => (WEAPONS[weapon].mag ? (reloadT > 0 ? -1 : ammo[we
 export const reload = () => { if (WEAPONS[weapon].mag && ammo[weapon] < WEAPONS[weapon].mag) startReload(weapon); };
 export const setAccent = hex => accentMats.forEach(m => m.color.set(hex));
 export function cycle(d) { const i = ORDER.indexOf(weapon); equip(ORDER[(i + d + ORDER.length) % ORDER.length]); return WEAPONS[weapon]; }
-export { equip, sfxShot };
+export { equip, sfxShot, ps1, sfxMech };
 // one trigger pull: true when a shot really left the gun
 export function shoot() {
   const W = WEAPONS[weapon];
@@ -834,17 +771,8 @@ export function shoot() {
   if (W.mag) { if (reloadT > 0) return false; if (ammo[weapon] <= 0) { cool = 0.25; sfxMech(0, 3000, 0.035); startReload(weapon); return false; } ammo[weapon]--; }
   cool = 1 / W.rate; gunFired(weapon); return true;
 }
-// rockets and grenades: a chunky projectile flying away from the muzzle
-const shells = [];
-export function projectile(kind, secs, dirX, dirY) {
-  const g = new THREE.Group(), pink = ps1(0xe8357f), grey = ps1(0xd8d8dc);
-  if (kind === 'bazooka') {
-    const c = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 12), pink); c.rotation.x = -Math.PI / 2; c.position.z = -0.1; g.add(c);
-    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.16, 12), grey); b.rotation.x = Math.PI / 2; b.position.z = 0.05; g.add(b);
-  } else { const b = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), ps1(0x4f5e3c)); g.add(b); const r = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 14), pink); g.add(r); }
-  g.position.copy(muzzleLocal()); gunScene.add(g);
-  shells.push({ g, a: g.position.clone(), b: new THREE.Vector3(dirX, dirY, -1).multiplyScalar(14), t: 0, secs, arc: kind === 'launcher' ? 1.6 : 0, trail: 0 });
-}
+// where the muzzle is on screen, as a point in front of the camera picture (its lens differs from the gun's)
+export function muzzleFrom(tanY) { const p = muzzleLocal(), k = Math.tan(gunCam.fov * Math.PI / 360), z = 0.7; return new THREE.Vector3(p.x / -p.z / k * tanY * z, p.y / -p.z / k * tanY * z, -z); }
 export function updateGuns(dt, o) {
   cool = Math.max(0, cool - dt); swap = Math.max(0, swap - dt * 4.5);
   updateReload(dt); poseGun(dt);
@@ -852,15 +780,9 @@ export function updateGuns(dt, o) {
   if (o.lower) { gun.position.y -= o.lower * 0.5; gun.rotation.x -= o.lower * 0.8; }
   gun.visible = !o.hide;
   for (let i = puffs.length - 1; i >= 0; i--) { const p = puffs[i]; p.life -= dt; p.m.position.y += dt * 0.08; p.m.scale.addScalar(dt * 3); p.m.material.opacity = Math.max(0, p.life * 0.6); if (p.life <= 0) { gunScene.remove(p.m); p.m.geometry.dispose(); p.m.material.dispose(); puffs.splice(i, 1); } }
-  for (let i = shells.length - 1; i >= 0; i--) {
-    const q = shells[i]; q.t += dt / q.secs; const k = Math.min(1, q.t);
-    q.g.position.lerpVectors(q.a, q.b, k); q.g.position.y += Math.sin(k * Math.PI) * q.arc; q.g.rotation.z += dt * 9;
-    if ((q.trail -= dt) <= 0) { q.trail = 0.03; const m = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), new THREE.MeshBasicMaterial({ color: 0xd6d6da, transparent: true, opacity: 0.5 })); m.position.copy(q.g.position); gunScene.add(m); puffs.push({ m, life: 0.6 }); }
-    if (q.t >= 1) { gunScene.remove(q.g); shells.splice(i, 1); }
-  }
   poseShield(shieldFP, o.shield || 0, o.knock, [-0.03, -0.02, -0.56, 0.5]); if (o.hide) shieldFP.visible = false;
   renderer.setRenderTarget(gunRT); renderer.clear(); renderer.autoClear = false;
-  drawGhosts(o.ghosts || [], dt); if (o.fov && o.ghosts.length) { if (Math.abs(arCam.fov - o.fov) > 0.01 || arCam.aspect !== gunCam.aspect) { arCam.fov = o.fov; arCam.aspect = gunCam.aspect; arCam.updateProjectionMatrix(); } renderer.render(arScene, arCam); renderer.clearDepth(); }
+  drawGhosts(o.ghosts || [], dt); if (o.fov) { if (Math.abs(arCam.fov - o.fov) > 0.01 || arCam.aspect !== gunCam.aspect) { arCam.fov = o.fov; arCam.aspect = gunCam.aspect; arCam.updateProjectionMatrix(); } if (o.world) { renderer.render(o.world, arCam); renderer.clearDepth(); } if (o.ghosts.length) { renderer.render(arScene, arCam); renderer.clearDepth(); } }
   renderer.render(gunScene, gunCam); renderer.autoClear = true;
   renderer.setRenderTarget(textRT); renderer.clear();
   if (gun.visible && weapon === 'pulse') {
