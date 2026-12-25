@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>MCON Laser Tag</title>
+<meta name="description" content="Live phone laser tag. Tap to join the game.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="MCON Laser Tag: tap to join">
+<meta property="og:description" content="Live laser tag with your phone camera. Up to 10 players.">
+<meta property="og:url" content="https://joshmcon.github.io/MCON-LASER-TAG/">
+<meta property="og:image" content="https://joshmcon.github.io/MCON-LASER-TAG/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Laser Tag">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="fonts.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #game { position: fixed; inset: 0; overflow: hidden; background: #000; touch-action: none; }
+  #feed { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s; transform-origin: 50% 50%; }
+  #feed.on { opacity: 1; }
+  #gun { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #ui { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; }
+  noscript, #oops { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font: 700 14px/1.5 'MCON Mono', ui-monospace, Menlo, monospace; text-align: center; padding: 24px; }
+  #oops[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div id="game">
+  <video id="feed" playsinline muted autoplay disablepictureinpicture></video>
+  <canvas id="gun"></canvas>
+  <canvas id="ui" aria-label="MCON Laser Tag"></canvas>
+  <div id="oops" hidden></div>
+  <noscript>MCON Laser Tag needs JavaScript.</noscript>
+</div>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/mqtt.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script>addEventListener('error', function (e) { if (!window.__up) { var o = document.getElementById('oops'); o.hidden = false; o.textContent = 'The game could not start on this browser. On iPhone, open the link in Safari and update iOS.'; } });</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
