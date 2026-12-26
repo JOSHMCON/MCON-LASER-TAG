@@ -8,5 +8,8 @@ Static site on GitHub Pages (`main`, repo root). See README.md for what each fil
 - Touch buttons only show while no controller is connected.
 - Test with fake cameras in Playwright (Chrome and WebKit), then on real iPhones.
 - `js/world.js` + `js/depth.js` map the room (Depth Anything V2 Small on the CPU; Safari gives web pages no LiDAR) and pin shots, smoke and scorch marks to it. Anything that leaves the gun belongs to `World`, never to the gun's own scene.
+- `js/track.js` works out where the phone is in the room (landmarks + gyro, no LiDAR). Its scale is a guess, so everything is only consistent with itself, not true metres. Test it with a virtual room where the real phone position is known, not by eye.
+- Bullets in walls, floors and people go after 2 seconds; bullets in a thing (bottle, chair) stay and must still be there when you come back. Bullets are true size, never scaled up with distance.
+- The face scan is three front frames and must stay under about 2 seconds from tap to game.
 - Speed: a phone has about two fast cores. Tracking and mapping must rest between looks (`V.slow`, `X.slow`, `next`); `quality()` lowers the work when the frame rate drops.
 - Lens numbers match the Camera app (0.5 = ultra wide). `cam.unit` converts for cameras that count differently.

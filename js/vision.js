@@ -51,8 +51,8 @@ export class Vision {
     const vw = video.videoWidth, vh = video.videoHeight; if (!vw || !this.ready.faces || this.faceBusy) return null;
     this.faceBusy = true;
     try {
-      const k = 400 / Math.max(vw, vh), w = Math.round(vw * k), h = Math.round(vh * k), img = this.grab(this.fc, this.fx, video, 0, 0, vw, vh, w, h);
-      const m = await this.ask({ type: 'face', img, size: 320 }); if (!m.r) return null;
+      const k = 320 / Math.max(vw, vh), w = Math.round(vw * k), h = Math.round(vh * k), img = this.grab(this.fc, this.fx, video, 0, 0, vw, vh, w, h);
+      const m = await this.ask({ type: 'face', img, size: 224 }); if (!m.r) return null;
       const [bx, by, bw, bh] = m.r.box, cx = bx + bw / 2, y0 = by + bh * 1.45, y1 = Math.min(1, by + bh * 2.6); let col = null;
       if (y1 - y0 > 0.05) { const x0 = clamp(cx - bw * 0.8, 0, 1), x1 = clamp(cx + bw * 0.8, 0, 1); col = colourSig(this.grab(this.fc, this.fx, video, x0 * vw, y0 * vh, (x1 - x0) * vw, (y1 - y0) * vh, 40, 24).data); }
       return { ...m.r, col };
@@ -118,6 +118,11 @@ export class Vision {
     const [x, y, w, h] = best.v, side = Math.max(w * 0.8, Math.min(h * 0.4, w * 1.1)), sx = clamp(x + w / 2 - side / 2, 0, Math.max(0, view.vw - side)), sy = clamp(y - side * 0.12, 0, Math.max(0, view.vh - side));
     const s2 = Math.min(side, view.vw, view.vh), img = this.grab(this.fc, this.fx, video, sx, sy, s2, s2, 256, 256);
     this.ask({ type: 'face', img, size: 224 }).then(m => { this.faceBusy = false; if (m.ms) this.stats.faceMs += (m.ms - this.stats.faceMs) * 0.3; if (m.r) { best.desc = m.r.desc; best.descT = performance.now(); best.newFace = m.r.px * s2 / 256 >= 20; best.faceSeen = true; } });
+  }
+  // what thing is at this spot on the screen (x, y from 0 to 1)? Its name, or null for a wall, floor or person
+  async thing(video, view, x, y, size) {
+    if (!this.ready.people) return null; const s = clamp(size, 90, Math.min(view.vw, view.vh)), px = clamp(view.sx + x * view.sw - s / 2, 0, view.vw - s), py = clamp(view.sy + y * view.sh - s / 2, 0, view.vh - s);
+    const m = await this.ask({ type: 'thing', img: this.grab(this.fc, this.fx, video, px, py, s, s, 320, 320), at: [(view.sx + x * view.sw - px) / s, (view.sy + y * view.sh - py) / s] }); return m.r || null;
   }
   // wrists of the people we know, one person at a time. Stored relative to their body box, so they move with it.
   findHands(video, view, now) {
