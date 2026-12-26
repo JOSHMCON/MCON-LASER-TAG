@@ -7,18 +7,18 @@
 //    picture patch around each one is followed in the video, which keeps it in place while you walk.
 import { ps1, sfxMech, sfx } from './guns.js';
 const THREE = window.THREE, V3 = THREE.Vector3, clamp = (a, lo, hi) => Math.max(lo, Math.min(hi, a)), Y = new V3(0, 1, 0), HELD = 1.45, rnd = (a, b) => a + Math.random() * (b - a);
-const GW = 56, GH = 33, MAX_SPIKES = 140, MAX_ANCHORS = 26;
+const GW = 56, GH = 33, MAX_SPIKES = 90, MAX_ANCHORS = 26;
 // length, thickness and colour of each gun's spike
 const SPIKE = { pistol: [0.7, 1, 0xffc83d], rifle: [0.8, 0.9, 0xff8a2b], shotgun: [0.5, 0.8, 0xe8357f], sniper: [1.7, 1.25, 0xa6ff3a], pulse: [1, 1, 0x33c3ff] };
 
 export class World {
   constructor() {
     this.scene = new THREE.Scene(); this.root = new THREE.Group(); this.scene.add(this.root); this.scene.add(new THREE.AmbientLight(0xffffff, 0.7)); const l = new THREE.DirectionalLight(0xffffff, 0.6); l.position.set(1, 2, 2); this.scene.add(l);
-    this.maps = []; this.anchors = []; this.spikes = []; this.flying = []; this.bits = []; this.blasts = []; this.ready = false; this.fail = ''; this.busy = false; this.last = 0; this.show = false; this.stats = { ms: 0, n: 0, floor: 0, lock: 0 };
+    this.maps = []; this.anchors = []; this.spikes = []; this.flying = []; this.bits = []; this.blasts = []; this.ready = false; this.rate = 70; this.fail = ''; this.busy = false; this.last = 0; this.show = false; this.slow = 1; this.next = 0; this.stats = { ms: 0, n: 0, floor: 0, lock: 0 };
     this.dc = document.createElement('canvas'); this.dx = this.dc.getContext('2d', { willReadFrequently: true }); this.tc = document.createElement('canvas'); this.tx = this.tc.getContext('2d', { willReadFrequently: true }); this.pic = null; this.lastPic = 0;
-    this.geo = new THREE.CylinderGeometry(0.004, 0.022, 0.48, 5); this.geo.translate(0, -0.24, 0); this.core = new THREE.CylinderGeometry(0.002, 0.009, 0.3, 4); this.core.translate(0, -0.2, 0);   // the aim trainer's spike: tip at the origin
-    this.white = new THREE.MeshBasicMaterial({ color: 0xf4fdff }); this.cube = new THREE.BoxGeometry(1, 1, 1); this.ball = new THREE.IcosahedronGeometry(1, 1); this.mats = {}; this.fire = {};
-    for (const k in SPIKE) this.mats[k] = new THREE.MeshBasicMaterial({ color: SPIKE[k][2] });
+    this.geo = new THREE.CylinderGeometry(0.004, 0.022, 0.48, 5); this.geo.translate(0, -0.24, 0); { const p = this.geo.attributes.position, c = new Float32Array(p.count * 3); for (let i = 0; i < p.count; i++) c.fill(p.getY(i) < -0.3 ? 1 : 0.6, i * 3, i * 3 + 3); this.geo.setAttribute('color', new THREE.BufferAttribute(c, 3)); }   // the aim trainer's spike: tip at the origin
+    this.cube = new THREE.BoxGeometry(1, 1, 1); this.ball = new THREE.IcosahedronGeometry(1, 1); this.mats = {}; this.fire = {};
+    for (const k in SPIKE) this.mats[k] = new THREE.MeshBasicMaterial({ color: SPIKE[k][2], vertexColors: true });
     this.scorch = this.makeScorch(); this.makeMesh();
   }
   start() {
@@ -31,12 +31,15 @@ export class World {
 
   // ---------- the map ----------
   look(video, view, people, now) {
-    if (!this.ready || this.busy || now - this.last < 650) return; const wide = view.sw >= view.sh, w = wide ? 336 : 196, h = wide ? 196 : 336, c = this.dc;
+    if (!this.ready || this.busy || now < this.next || now < this.last) return;
+    // only look again when you've turned to somewhere new, or what we know here is getting old
+    const near = this.maps.find(m => m.q.angleTo(view.q) < 0.3 && now - m.at < 9000 * this.slow); if (near && near.n > 1) return;
+    const wide = view.sw >= view.sh, w = wide ? 280 : 154, h = wide ? 154 : 280, c = this.dc;
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } this.dx.drawImage(video, view.sx, view.sy, view.sw, view.sh, 0, 0, w, h); const img = this.dx.getImageData(0, 0, w, h);
     this.busy = true; this.last = now; this.shot = { q: view.q.clone(), fx: view.f * w / view.sw, fy: view.f * h / view.sh, people: people.map(b => ({ x: b.x, y: b.y, w: b.w, h: b.h, dist: b.dist })), at: now }; this.w.postMessage({ type: 'depth', img }, [img.data.buffer]);
   }
   learn(m, s) {
-    const { w, h, d } = m, inv = s.q.clone().invert(), up = Y.clone().applyQuaternion(inv), P = [], floor = [], v = new V3(), old = this.maps.slice(-6); this.stats.ms = m.ms; this.stats.n++;
+    const { w, h, d } = m, inv = s.q.clone().invert(), up = Y.clone().applyQuaternion(inv), P = [], floor = [], v = new V3(), old = this.maps.slice(-6); this.stats.ms = m.ms; this.stats.n++; this.next = performance.now() + clamp(m.ms * 2.5, 1200, 5000) * this.slow;
     for (let y = 4; y < h; y += 6) for (let x = 4; x < w; x += 6) {
       const D = d[y * w + x]; v.set((x - w / 2) / s.fx, (h / 2 - y) / s.fy, -1); const e = -v.dot(up); if (e > 0.12) floor.push([D, e / HELD]);
       if (old.length && (x + y) % 4 === 0) { const q = this.sample(v.clone().applyQuaternion(s.q), old); if (q) P.push([D, 1 / q.z, 0.5]); }
@@ -51,7 +54,8 @@ export class World {
     if (best) [a, b] = best; else guess();
     if (P.length > 10) { for (let k = 0; k < 8; k++) { let S = 0, X = 0, Q = 0, XX = 0, XQ = 0; for (const [D, q, w0] of P) { const r = Math.abs(a * D + b - q) / q, t = w0 / (q * q) * (k && r > 0.12 ? 0.12 / r : 1); S += t; X += t * D; Q += t * q; XX += t * D * D; XQ += t * D * q; } const den = S * XX - X * X; if (Math.abs(den) < 1e-9 * S * XX) break; const na = (S * XQ - X * Q) / den; if (na <= 0) { if (best) [a, b] = best; else guess(); break; } a = na; b = (Q - a * X) / S; } }
     const z = new Float32Array(w * h); for (let i = 0; i < z.length; i++) z[i] = 1 / clamp(a * d[i] + b, 1 / 40, 1 / 0.25);
-    this.maps = this.maps.filter(o => s.at - o.at < 45000 && o.q.angleTo(s.q) > 0.12); this.maps.push({ q: s.q, inv, fx: s.fx, fy: s.fy, w, h, z, at: s.at }); if (this.maps.length > 14) this.maps.shift();
+    const seen = this.maps.find(o => o.q.angleTo(s.q) < 0.12);
+    this.maps = this.maps.filter(o => s.at - o.at < 45000 && o.q.angleTo(s.q) > 0.12); this.maps.push({ q: s.q, inv, fx: s.fx, fy: s.fy, w, h, z, at: s.at, n: seen && s.at - seen.at < 6000 ? seen.n + 1 : 1 }); if (this.maps.length > 14) this.maps.shift();
     this.shape(this.maps[this.maps.length - 1]); this.settle();
   }
   // what is in that direction? The newest look that saw it answers
@@ -97,7 +101,7 @@ export class World {
   newAnchor(p, track) { while (this.anchors.length >= MAX_ANCHORS) this.drop(this.anchors[0]); const a = { g: new THREE.Group(), track, born: performance.now(), want: 0, tpl: null }; a.g.position.copy(p); this.root.add(a.g); this.anchors.push(a); return a; }
   drop(a) { this.root.remove(a.g); a.g.traverse(o => { if (o.userData.own) o.material.dispose(); }); a.gone = true; this.anchors = this.anchors.filter(o => o !== a); this.spikes = this.spikes.filter(o => o.a !== a); }
   grab(video, view, now) {
-    const w = view.sw >= view.sh ? 320 : Math.round(320 * view.sw / view.sh), h = view.sw >= view.sh ? Math.round(320 * view.sh / view.sw) : 320, c = this.tc; if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const w = view.sw >= view.sh ? 256 : Math.round(256 * view.sw / view.sh), h = view.sw >= view.sh ? Math.round(256 * view.sh / view.sw) : 256, c = this.tc; if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     this.tx.drawImage(video, view.sx, view.sy, view.sw, view.sh, 0, 0, w, h); const d = this.tx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h); for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 151 + d[i * 4 + 2] * 28) >> 8;
     this.pic = { w, h, d, g, f: view.f * w / view.sw, q: view.q.clone(), inv: view.q.clone().invert(), at: now }; this.lastPic = now;
   }
@@ -106,9 +110,9 @@ export class World {
   patch(a, view) { const c = this.pic; if (!c) return; const s = this.spot(a.g.position, c); if (!s || s[0] < 12 || s[1] < 12 || s[0] > c.w - 13 || s[1] > c.h - 13) return; const t = new Float32Array(225), e = this.read(c, s[0], s[1], 1, t); a.tpl = e > 60 ? { t, e, k: c.f / s[2] } : null; a.tried = true; }
   // follow the picture around every anchor on screen
   follow(video, view, people, now) {
-    if (now - this.lastPic < 50 || !(this.anchors.length || this.flying.length)) return; this.grab(video, view, now); const c = this.pic, buf = new Float32Array(225), moves = [], lost = [];
+    if (now - this.lastPic < this.rate || !(this.flying.length || this.anchors.some(a => a.on !== false || now - a.born < 500 || now - (a.look || 0) > 400))) return; this.grab(video, view, now); const c = this.pic, buf = new Float32Array(225), moves = [], lost = [];
     for (const a of this.anchors) {
-      if (a.track) continue; const s = this.spot(a.g.position, c); a.hide = false; a.on = !!s && s[0] > 10 && s[1] > 10 && s[0] < c.w - 11 && s[1] < c.h - 11; if (!a.on) continue;
+      if (a.track) continue; const s = this.spot(a.g.position, c); a.look = now; a.hide = false; a.on = !!s && s[0] > 10 && s[1] > 10 && s[0] < c.w - 11 && s[1] < c.h - 11; if (!a.on) continue;
       if (people.some(b => s[0] / c.w > b.x && s[0] / c.w < b.x + b.w && s[1] / c.h > b.y && s[1] / c.h < b.y + b.h && b.dist < a.g.position.length() * 1.15)) { a.hide = true; continue; }   // somebody is standing in front of it
       if (!a.tpl) { if (!a.tried) this.patch(a, view); lost.push([a, s]); continue; } const st = clamp(c.f / s[2] / a.tpl.k, 0.3, 3.2); let bx = 0, by = 0, bs = -1;
       const test = (dx, dy) => { const e = this.read(c, s[0] + dx, s[1] + dy, st, buf); if (e < 20) return; let q = 0; for (let i = 0; i < 225; i++) q += buf[i] * a.tpl.t[i]; q = q / (e * a.tpl.e) - Math.hypot(dx, dy) * 0.004; if (q > bs) { bs = q; bx = dx; by = dy; } };
@@ -127,7 +131,7 @@ export class World {
 
   // ---------- shots ----------
   spike(gun, from, p, n, track) {
-    const [len, wid] = SPIKE[gun] || SPIKE.pulse, m = new THREE.Mesh(this.geo, this.mats[gun] || this.mats.pulse), k = Math.max(0.5, p.length() / 4); m.add(new THREE.Mesh(this.core, this.white)); m.scale.set(wid * k * 1.35, len * k * 1.1, wid * k * 1.35);
+    const [len, wid] = SPIKE[gun] || SPIKE.pulse, m = new THREE.Mesh(this.geo, this.mats[gun] || this.mats.pulse), k = Math.max(0.5, p.length() / 4); m.scale.set(wid * k * 1.35, len * k * 1.1, wid * k * 1.35);
     const d = p.clone().sub(from), dist = d.length(); d.multiplyScalar(1 / Math.max(dist, 1e-4)); m.quaternion.setFromUnitVectors(Y, d); m.position.copy(from); this.root.add(m); this.launch({ m, from, p, n, d, dist, t: 0, v: 60, track, k });
   }
   // from here on it belongs to the room, not to you: it flies to the real spot it was aimed at, which is followed in the picture
@@ -138,6 +142,8 @@ export class World {
     else { g.add(new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), ps1(0x4f5e3c))); g.add(new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 14), pink)); }
     const d = p.clone().sub(from), dist = d.length(); d.normalize(); g.quaternion.setFromUnitVectors(Y, d); g.position.copy(from); g.scale.setScalar(1.5); this.root.add(g); this.launch({ m: g, from, p, n, d, dist, t: 0, v: dist / secs, shell: true, track, arc: gun === 'launcher' ? Math.min(0.9, dist * 0.12) : 0, done, puff: 0 });
   }
+  // muzzle smoke: let go into the room, so it stays behind when you turn
+  smoke(gun, from) { const big = gun === 'bazooka', n = big ? 7 : gun === 'shotgun' || gun === 'sniper' ? 3 : 1; for (let i = 0; i < n; i++) this.bit(from.clone().add(new V3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiplyScalar(big ? 0.09 : 0.03)), new V3(rnd(-0.1, 0.1), rnd(0.05, 0.25), rnd(-0.1, 0.1)), big ? 0.08 : 0.025, new THREE.MeshBasicMaterial({ color: 0xd6d6da, transparent: true, opacity: 0.45 }), big ? 1.1 : 0.6, { ball: true, grow: 1.8, fade: true, own: true }); }
   bit(p, v, size, mat, life, o) { const m = new THREE.Mesh(o && o.ball ? this.ball : this.cube, mat); m.position.copy(p); m.scale.setScalar(size); m.rotation.set(Math.random() * 3, Math.random() * 3, 0); this.root.add(m); this.bits.push({ m, v, life, max: life, size, ...o }); if (this.bits.length > 170) { const b = this.bits.shift(); this.root.remove(b.m); } }
   chips(p, n, count, speed, size, col) { const mat = ps1(col), dark = ps1(new THREE.Color(col).multiplyScalar(0.55).getHex()); for (let i = 0; i < count; i++) this.bit(p.clone().addScaledVector(n, 0.02), n.clone().multiplyScalar(rnd(0.4, 1) * speed).add(new V3(rnd(-1, 1), rnd(-0.4, 1), rnd(-1, 1)).multiplyScalar(speed * 0.55)), size * rnd(0.5, 1.3), i % 2 ? mat : dark, rnd(0.6, 1.3), { g: 6, spin: rnd(-12, 12) }); }
   land(f, view) {

@@ -31,7 +31,7 @@ export class Vision {
     this.ready = { people: false, faces: false }; this.fail = {}; this.busy = false; this.faceBusy = false; this.handBusy = false; this.tracks = []; this.nextId = 1; this.pass = 0; this.stats = { ms: 0, faceMs: 0, handMs: 0, n: 0 };
     this.cv = document.createElement('canvas'); this.cx = this.cv.getContext('2d', { willReadFrequently: true });
     this.fc = document.createElement('canvas'); this.fx = this.fc.getContext('2d', { willReadFrequently: true });
-    this.wait = new Map(); this.tag = 0; this.onReady = () => {};
+    this.slow = 1; this.next = 0; this.wait = new Map(); this.tag = 0; this.onReady = () => {};
   }
   start() {
     if (this.w) return;
@@ -62,7 +62,7 @@ export class Vision {
   // ---- in the game. view = { vw, vh, sx, sy, sw, sh (the part of the video on screen), f (video px per radian), yaw, pitch }
   // Everything is stored as angles around you, so boxes stay put on people while you turn or zoom.
   async look(video, view, players, now) {
-    if (this.busy || !this.ready.people || !view.vw) return;
+    if (this.busy || now < this.next || !this.ready.people || !view.vw) return;
     this.busy = true;
     try {
       // the detector sees a small square picture, so take turns: a square in the middle (where you aim), a tighter one
@@ -86,7 +86,7 @@ export class Vision {
       dets.sort((a, b) => b.sc - a.sc); const keep = []; for (const d of dets) if (!keep.some(o => iou(o, d) > 0.55)) keep.push(d);
       const half = [Math.atan(view.sw / 2 / view.f), Math.atan(view.sh / 2 / view.f)];
       this.match(keep, view, half, now); this.identify(players, now); this.lookCloser(video, view, now); this.findHands(video, view, now);
-    } finally { this.busy = false; }
+    } finally { this.busy = false; this.next = performance.now() + (players.length ? clamp(this.stats.ms * 1.1, 45, 220) * this.slow : 700); }   // rest between looks: a phone has two fast cores and the game needs one
   }
   match(dets, view, half, now) {
     const pairs = [];
@@ -122,7 +122,7 @@ export class Vision {
   // wrists of the people we know, one person at a time. Stored relative to their body box, so they move with it.
   findHands(video, view, now) {
     if (this.handBusy || !this.ready.hands) return;
-    const t = this.tracks.filter(o => o.who && o.seen === now && o.v[3] > 70 && now - (o.handT || 0) > 90).sort((a, b) => (a.handT || 0) - (b.handT || 0))[0]; if (!t) return;
+    const t = this.tracks.filter(o => o.who && o.seen === now && o.v[3] > 70 && now - (o.handT || 0) > 280 * this.slow).sort((a, b) => (a.handT || 0) - (b.handT || 0))[0]; if (!t) return;
     t.handT = now; this.handBusy = true; const [x, y, w, h] = t.v;
     // every other turn: a close-up around their hands, looking for the phone itself
     if (t.hand && (t.turn = !t.turn)) {

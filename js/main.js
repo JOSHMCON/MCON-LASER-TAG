@@ -6,7 +6,7 @@ import { Vision, packFace, unpackFace, packCol, unpackCol } from './vision.js';
 import { World } from './world.js';
 import { cam, lookAt, setVideo, open as openCam, stop as stopCam, setZoom, gyro, gyroAt, askMotion } from './cam.js';
 
-const VERSION = 'v003', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
+const VERSION = 'v004', MAX_PLAYERS = 10, FULL_HP = 100, DEBUG = /[?&]debug/.test(location.search);
 const $ = id => document.getElementById(id), clamp = (v, a, b) => Math.max(a, Math.min(b, v)), T = () => performance.now();
 const video = $('feed'), uiCv = $('ui'), vis = uiCv.getContext('2d'), sfx = G.sfx;
 const C = { cyan: '#33C3FF', pink: '#E8357F', pinkD: '#8E1D4C', lime: '#A6FF3A', panel: '#1C1C1E', chip: '#0E2633', faint: '#B4B4BA', amber: '#FFC83D' };
@@ -17,7 +17,7 @@ const SNIPER = [3, 5, 8, 10], LENS = [0.5, 1, 2, 3], ZOOMS = [0, 0.5, 1, 2, 3, 5
 
 // ======================= Saved things =======================
 const load = (st, k, d) => { try { return Object.assign(d, JSON.parse(st.getItem(k) || '{}')); } catch (_) { return d; } }, save = (st, k, v) => { try { st.setItem(k, JSON.stringify(v)); } catch (_) {} };
-const set = load(localStorage, 'mcon-lt', { name: '', color: -1, gyro: 50, vol: 100, ltdz: 0, rtdz: 0, duel: 1, sniper: 1, boxes: 1, lens: 1, zoom: 0, map: 1 });
+const set = load(localStorage, 'mcon-lt', { name: '', color: -1, gyro: 50, vol: 100, ltdz: 0, rtdz: 0, duel: 1, sniper: 1, boxes: 1, view: 0, zoom: 0, map: 1, gfx: 0 });
 if (!set.name) set.name = 'PLAYER ' + Math.floor(10 + Math.random() * 90); if (!COLORS[set.color]) set.color = Math.floor(Math.random() * COLORS.length);
 const keep = () => save(localStorage, 'mcon-lt', set);
 const ses = load(sessionStorage, 'mcon-lt', { id: '', room: '', face: null, col: null, m: null });   // this tab only: gone when it's closed
@@ -154,6 +154,7 @@ function fire() {
   if (me.up > 0.05 || !G.shoot()) return;   // both hands are on the shield
   if (T() - lastShot > 180) { lastShot = T(); net.send({ t: 'f' }); }
   me.shield = 0; const gun = G.current(), Wp = G.WEAPONS[gun], ax = W / 2 + ret.x, ay = H / 2 + ret.y, fpx = view.f * view.k; padRumble(gun === 'rifle' || gun === 'pulse' ? 0.3 : 0.7, 70); if (!X.pic || T() - X.pic.at > 120) X.grab(video, view, T());
+  X.smoke(gun, muzzle());
   if (Wp.kind !== 'hitscan') {
     const near = under(ax, ay), h = X.hit(aimDir(ax, ay)), body = near && near.b, p = body ? aimDir(ax, ay).multiplyScalar(body.dist) : h.p, n = body ? p.clone().normalize().negate() : h.n, far = p.length();
     X.shell(gun, muzzle(), p, n, clamp(far / (gun === 'bazooka' ? 14 : 10), 0.22, 1.3), q => blast(gun, q, n, !!body), body ? (body.t.stuck = body.t.stuck || [(ax - body.x) / body.w, (ay - body.y) / body.h], body.t) : null); return;
@@ -195,7 +196,7 @@ function mapTick(now) {
   if (!X.w && !X.fail && page === 'game' && V.ready.people && (V.ready.faces || V.fail.faces) && (V.ready.hands || V.fail.hands)) { guard.set('1'); X.start(); }
   if (X.ready && !guard.t && X.stats.n > 0) guard.t = now; if (guard.t > 0 && now - guard.t > 8000) { guard.set(''); guard.t = -1; } if (X.fail && guard.t >= 0) { guard.set(''); guard.t = -1; }
 }
-const lensText = v => v + 'X' + (cam.kind === 'back' && v < (cam.hw ? cam.min : 1) - 0.01 ? ' N/A' : ''), setLens = d => { set.lens = clamp(set.lens + d, 0, LENS.length - 1); keep(); lensName = T() + 1300; sfx.tick(); };
+const lensText = v => v + 'X' + (cam.kind === 'back' && v < (cam.hw ? cam.min : 1) - 0.01 ? ' N/A' : ''), setLens = d => { set.view = clamp(set.view + d, 0, LENS.length - 1); keep(); lensName = T() + 1300; sfx.tick(); };
 function swapGun(d) { G.cycle(d); sfxName = T() + 1300; sendState(); }
 let sfxName = 0, lensName = 0, lastShot = 0, wantShield = false;
 const accent = () => G.setAccent(COLORS[set.color][1]);
@@ -242,8 +243,9 @@ function menu() {
   if (sub === 'settings') return { title: 'SETTINGS', items: [
     slider('GYRO AIM', 'gyro', 0, 100, 5), slider('VOLUME', 'vol', 0, 100, 5, () => G.setVolume(set.vol / 100)),
     choice('SNIPER ZOOM', () => SNIPER[set.sniper] + 'X', d => { set.sniper = (set.sniper + d + SNIPER.length) % SNIPER.length; keep(); }),
-    choice('NORMAL LENS', () => lensText(LENS[set.lens]), d => { set.lens = (set.lens + d + LENS.length) % LENS.length; keep(); }), choice('ZOOM LENS', () => set.zoom ? lensText(ZOOMS[set.zoom]) : 'AUTO', d => { set.zoom = (set.zoom + d + ZOOMS.length) % ZOOMS.length; keep(); }),
+    choice('NORMAL LENS', () => lensText(LENS[set.view]), d => { set.view = (set.view + d + LENS.length) % LENS.length; keep(); }), choice('ZOOM LENS', () => set.zoom ? lensText(ZOOMS[set.zoom]) : 'AUTO', d => { set.zoom = (set.zoom + d + ZOOMS.length) % ZOOMS.length; keep(); }),
     choice('WORLD MAP', () => X.fail ? 'FAILED' : ['OFF', 'ON', 'SHOW IT'][set.map], d => { set.map = (set.map + d + 3) % 3; keep(); }),
+    choice('GRAPHICS', () => ['AUTO', 'FAST', 'BEST'][set.gfx], d => { set.gfx = (set.gfx + d + 3) % 3; keep(); quality(true); }),
     slider('LT DEAD ZONE', 'ltdz', 0, 40, 5), slider('RT DEAD ZONE', 'rtdz', 0, 40, 5),
     choice('1V1 ASSIST', () => set.duel ? 'ON' : 'OFF', () => { set.duel = set.duel ? 0 : 1; V.duel = !!set.duel; keep(); }),
     choice('PLAYER BOXES', () => set.boxes ? 'ON' : 'OFF', () => { set.boxes = set.boxes ? 0 : 1; keep(); }),
@@ -322,7 +324,7 @@ function scanDone() {
   me.pv = Date.now() % 1e9; toGame();
 }
 async function toGame() { page = 'game'; keepSes(); sendState(); sendProfile(); sfx.spawn(); if (M.rid && M.phase === 'play') closeMenu(); else openMenu(); await backCam(); }
-async function backCam() { V.reset(); X.clear(); try { await openCam('back'); } catch (_) { say('THE BACK CAMERA DID NOT START. RELOAD TO TRY AGAIN', C.pink, 6000); } }
+async function backCam() { V.reset(); X.clear(); try { if (await openCam('back', LENS[set.view])) lensName = T() + 2500; } catch (_) { say('THE BACK CAMERA DID NOT START. RELOAD TO TRY AGAIN', C.pink, 6000); } }
 
 // ======================= Drawing (one pixel canvas, same grid and glow as the aim trainer) =======================
 const off = document.createElement('canvas'), c = off.getContext('2d'), lightCv = document.createElement('canvas'), L = lightCv.getContext('2d');
@@ -435,7 +437,7 @@ function drawHud(now) {
     const f = foes().filter(p => p.lv > 0).length; const st = f + ' LEFT  ' + me.k + (me.k === 1 ? ' TAG' : ' TAGS'); pxRR(c, ix + 21, iy + 1, pxMeasure(st, 'mono') + 12, 15, 5, 'rgba(0,0,0,.72)'); pxText(c, st, ix + 27, iy + 9, 1, 'mono', '#fff');
   } else pill('PRACTICE  ·  ' + (pad ? 'MENU BUTTON' : 'TAP THE MENU') + ' FOR LOBBY', UI.W / 2, iy + 8, 'mono', C.cyan);
   feed.filter(f => now < f.until).forEach((f, i) => pxTextOutlined(c, f.t, UI.W - ix - Math.round(pxMeasure(f.t, 'mono') / 2) - 2, iy + 8 + i * 11, 1, 'mono', f.c, '#000'));
-  if (now < lensName) pill(lensText(LENS[set.lens]) + ' LENS', UI.W / 2, UI.H * 0.84, 'wide', '#fff'); else if (now < sfxName) pill(G.WEAPONS[G.current()].name, UI.W / 2, UI.H * 0.84, 'wide', '#fff');
+  if (now < lensName) pill(lensText(LENS[set.view]) + ' LENS', UI.W / 2, UI.H * 0.84, 'wide', '#fff'); else if (now < sfxName) pill(G.WEAPONS[G.current()].name, UI.W / 2, UI.H * 0.84, 'wide', '#fff');
   if (cam.kind === 'back' && !V.ready.people) pill(V.fail.people ? 'PLAYER TRACKING FAILED. RELOAD THE PAGE' : 'LOADING PLAYER TRACKING...', UI.W / 2, iy + 28, 'mono', C.amber);
   if (page !== 'title' && !linkUp && now - linkSince > 4000) pill('NO CONNECTION. TRYING AGAIN...', UI.W / 2, iy + 46, 'mono', C.pink);
   if (!pad) {   // finger controls: only here while no controller is connected
@@ -443,7 +445,7 @@ function drawHud(now) {
     const R = UI.W - ix, B = UI.H - iy, up = M.rid ? 48 : 0, scope = G.current() === 'sniper';
     tb('fire', 'FIRE', R - 46, B - 46, 46, 46); tb('aim', 'ZOOM', ix, B - up - 42, 42, 42); tb('shield', 'SHIELD', R - 96, B - 34, 44, 34);
     tb('gunL', '<', R - 46, B - 78, 21, 24, () => swapGun(-1)); tb('gunR', '>', R - 21, B - 78, 21, 24, () => swapGun(1));
-    tb('wide', LENS[set.lens] + 'X', ix, B - up - 72, 42, 24, () => { set.lens = (set.lens + 1) % LENS.length; setLens(0); });
+    tb('wide', LENS[set.view] + 'X', ix, B - up - 72, 42, 24, () => { set.view = (set.view + 1) % LENS.length; setLens(0); });
     if (scope) tb('lens', SNIPER[set.sniper] + 'X', ix + 50, B - up - 24, 30, 24, () => { set.sniper = (set.sniper + 1) % SNIPER.length; keep(); });
     if (G.current() === 'pulse') tb('load', 'RELOAD', R - 96, B - 64, 44, 24, () => G.reload());
   }
@@ -462,12 +464,12 @@ function draw(now, dt) {
   if (page === 'title') pxText(c, VERSION, UI.W - 8, UI.H - 7, 1, 'mono', 'rgba(255,255,255,.45)', 'right');
   if (now < toast.until) pill(toast.t, UI.W / 2, Math.round(UI.H * (menuOpen ? 0.95 : 0.74)) - (menuOpen ? 3 : 0), 'mono', toast.c);
   if (tapFor) { UI.rows = []; c.fillStyle = 'rgba(0,0,0,.9)'; c.fillRect(0, 0, UI.W, UI.H); L.clearRect(0, 0, UI.W, UI.H); if (now % 1000 < 720) pxText(c, tapFor.t[0], UI.W / 2, UI.H / 2 - 9, 1, 'wide', '#fff', 'center'); pxText(c, tapFor.t[1], UI.W / 2, UI.H / 2 + 8, 1, 'mono', C.cyan, 'center'); }
-  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS HANDS ${s.handMs.toFixed(0)}MS ${V.backend || ''} MAP ${X.fail ? 'FAIL' : X.stats.ms.toFixed(0) + 'MS'} FLOOR ${(X.stats.floor * 100).toFixed(0)}% Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
+  if (DEBUG) { const s = V.stats, z = `${Math.round(fps)}FPS L${level} PPL ${s.ms.toFixed(0)}MS FACE ${s.faceMs.toFixed(0)}MS HANDS ${s.handMs.toFixed(0)}MS ${V.backend || ''} MAP ${X.fail ? 'FAIL' : X.stats.ms.toFixed(0) + 'MS'} FLOOR ${(X.stats.floor * 100).toFixed(0)}% Z${cam.zoom.toFixed(1)}/${cam.max.toFixed(0)} ${cam.label}`; pxText(c, z, 6, UI.H - 5, 1, 'mono', C.lime); }
   setGlow(null); let src = lightCv; for (const g of gs) { g.c.clearRect(0, 0, g.cv.width, g.cv.height); g.c.drawImage(src, 0, 0, g.cv.width, g.cv.height); src = g.cv; }
   const v = vis; v.globalCompositeOperation = 'source-over'; v.globalAlpha = 1; v.clearRect(0, 0, UI.W, UI.H); const dim = page === 'title' || page === 'name' ? 0 : menuOpen ? 0.35 : 0;
   if (dim) { v.fillStyle = `rgba(0,0,0,${dim})`; v.fillRect(0, 0, UI.W, UI.H); }
   const red = page !== 'game' ? 0 : !me.alive && M.phase === 'play' ? 0.42 : me.hurt * 0.5; if (red > 0.01) { const g = v.createRadialGradient(UI.W / 2, UI.H / 2, UI.H * 0.15, UI.W / 2, UI.H / 2, UI.W * 0.6); g.addColorStop(0, `rgba(232,20,70,${red * 0.25})`); g.addColorStop(1, `rgba(232,20,70,${red})`); v.fillStyle = g; v.fillRect(0, 0, UI.W, UI.H); }
-  v.imageSmoothingEnabled = false; v.drawImage(off, 0, 0); v.imageSmoothingEnabled = true; v.globalCompositeOperation = 'lighter'; [0.6, 0.45, 0.3].forEach((a, i) => { v.globalAlpha = a; v.drawImage(gs[i].cv, 0, 0, UI.W, UI.H); }); v.globalAlpha = 1; v.globalCompositeOperation = 'source-over';
+  v.imageSmoothingEnabled = false; v.drawImage(off, 0, 0); v.imageSmoothingEnabled = true; v.globalCompositeOperation = 'lighter'; (level ? [0.7, 0.5] : [0.6, 0.45, 0.3]).forEach((a, i) => { v.globalAlpha = a; v.drawImage(gs[i].cv, 0, 0, UI.W, UI.H); }); v.globalAlpha = 1; v.globalCompositeOperation = 'source-over';
 }
 
 // ======================= Touch =======================
@@ -490,7 +492,13 @@ addEventListener('keyup', ev => { if (ev.key === ' ') touch.fire = false; if (ev
 addEventListener('pagehide', () => { keepSes(); });
 
 // ======================= Every frame =======================
-let last = T(), fps = 60, wasFire = false, lastLook = 0;
+let last = T(), fps = 60, wasFire = false, lastLook = 0, level = 0, lowSince = 0, odd = false;
+// keeps the game smooth: when the phone can't keep up, tracking rests longer, the picture gets a little simpler, and last the map pauses
+function quality(now) {
+  const want = set.gfx === 1 ? 1 : set.gfx === 2 ? 0 : null, t = T(); let l = level;
+  if (want !== null) l = want; else if (now === true) l = 0; else if (page === 'game' && !menuOpen) { const bad = fps < (level ? 27 : 47); if (!bad || level > 1) lowSince = t; else if (t - lowSince > 2500) { l = level + 1; lowSince = t; } }
+  if (l === level) return; level = l; V.slow = X.slow = [1, 1.7, 2.5][l]; X.rate = [70, 110, 160][l]; G.setSharp(l ? 1 : 2); if (W > 1) G.sizeGuns(W, H);
+}
 function frame() {
   requestAnimationFrame(frame); const now = T(), dt = Math.min(0.05, (now - last) / 1000); fps += (1000 / Math.max(1, now - last) - fps) * 0.05; last = now;
   fit(); padTick(dt); matchTick(now);
@@ -498,19 +506,19 @@ function frame() {
   // the shield: raises while you hold B, and only blocks once it is really up
   const can = play && up && wantShield && now - me.knock > KNOCK && M.phase !== 'count'; if (can && me.up < 0.02) sfx.raise(); me.up = clamp(me.up + (can ? dt * 7 : -dt * 8), 0, 1); const sh = me.up > 0.6 && can; if (sh !== me.sh) { me.sh = sh; sendState(); }
   ads += ((play && up && me.up < 0.05 ? wantAim : 0) - ads) * Math.min(1, dt * 14); if (ads < 0.002) ads = 0;
-  const base = LENS[set.lens]; if (cam.kind === 'back') setZoom(base + ((gun.scope ? SNIPER[set.sniper] : ZOOMS[set.zoom] || base * Math.max(1.4, gun.zoom)) - base) * (gun.scope ? (ads > 0.5 ? (ads - 0.5) * 2 : 0) : ads));
+  const base = LENS[set.view]; if (cam.kind === 'back') setZoom(base + ((gun.scope ? SNIPER[set.sniper] : ZOOMS[set.zoom] || Math.max(1.4, gun.zoom, base * 1.4)) - base) * (gun.scope ? (ads > 0.5 ? (ads - 0.5) * 2 : 0) : ads));
   view = page === 'game' ? makeView(now) : null; boxes = screenBoxes(now);
   // the gyro pushes the reticle ahead of your turn, then it settles back to the middle; kick throws it upward
   const f = view ? view.f * view.k : W, g = set.gyro / 50, lim = Math.min(W, H) * 0.2, soft = 1 - 0.55 * ads, e = Math.min(1, dt * 10); ret.t += dt; ret.kick = Math.max(0, ret.kick - ret.kick * dt * 9);
   const breathe = ads * Math.min(W, H) * 0.006 * (gun.scope ? 1.6 : 0.6), tx = clamp(gyro.ry * f * 0.09 * g * soft, -lim, lim) + Math.sin(ret.t * 1.3) * breathe, ty = clamp(-gyro.rp * f * 0.09 * g * soft, -lim, lim) + Math.sin(ret.t * 2.1) * breathe - ret.kick;
   ret.x += (tx - ret.x) * e; ret.y += (ty - ret.y) * e; ret.hit = Math.max(0, (ret.hit || 0) - dt); if (!gyro.on) gyro.ry = gyro.rp = 0;
   if (play && wantFire && (gun.auto || !wasFire)) fire(); wasFire = play && wantFire; 
-  mapTick(now); if (view && !menuOpen && video.readyState >= 2 && now - cam.changed > 60) { const ppl = share01(); X.follow(video, view, ppl, now); if (ads < 0.05) X.look(video, view, ppl, now); } if (view) X.tick(dt, view, onBody);
+  quality(); mapTick(now); if (view && !menuOpen && video.readyState >= 2 && now - cam.changed > 60) { const ppl = share01(); X.follow(video, view, ppl, now); if (ads < 0.05 && level < 2) X.look(video, view, ppl, now); } if (view) X.tick(dt, view, onBody);
   Object.assign(G.s, { yaw: -gyro.yaw, pitch: gyro.pitch, ads });
   G.updateGuns(dt, { hide: page === 'scan' || page === 'name' || (menuOpen && page === 'game') || (gun.scope && ads > 0.85), lower: up ? me.up * 0.35 : 1, shield: me.up, knock: now - me.knock < 1000 ? (now - me.knock) / 1000 : null, ghosts: play ? carried(now) : [], world: view && !menuOpen ? X.scene : null, fov: view ? Math.atan(H / 2 / (view.f * view.k)) * 360 / Math.PI : 0 });
   if (page === 'scan') scanTick(now);
   if (page === 'game' && video.readyState >= 2 && !V.busy && now - lastLook > 45 && now - cam.changed > 60) { lastLook = now; const vw = makeView(now); if (vw) { const list = others().filter(p => p.rd && (!M.rid || p.r === M.rid)); V.look(video, vw, list, now); } }
-  draw(now, dt);
+  odd = !odd; if (!level || odd || menuOpen) draw(now, dt);
 }
 if (ses.room && ses.room === room && ses.face) ses.quick = true;   // the page reloaded mid-game: skip the scan and drop back in
 if (ses.quick && ses.m) { Object.assign(M, { rid: ses.m.rid, cfg: ses.m.cfg, n: ses.m.n, phase: 'play', startAt: T() }); Object.assign(me, { hp: ses.m.hp, lv: ses.m.lv, k: ses.m.k, d: ses.m.d, alive: ses.m.hp > 0, respawnAt: ses.m.hp > 0 || ses.m.lv < 1 ? 0 : T() + 3000 }); }

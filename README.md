@@ -29,3 +29,5 @@ Play somewhere safe, away from traffic, and only with people who said yes to bei
 
 ## Third-party parts (in `vendor/`)
 three.js (MIT), MQTT.js (MIT), qrcode-generator (MIT), MediaPipe Tasks Vision and EfficientDet-Lite0 (Apache 2.0), @vladmandic/face-api and its models (MIT).
+
+`js/world.js` and `js/depth.js` build a rough 3D map of the room from the camera, so shots stick to real things. Depth model: Depth Anything V2 Small (Apache 2.0), run with ONNX Runtime Web (MIT).

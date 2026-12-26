@@ -352,7 +352,7 @@ function drawMconLogo(c, x, y, w, color) {
   return g;
 }
 
-const fpModels = {}, puffs = [], hands = [];
+const fpModels = {};
 const HIP = new THREE.Vector3(), ADS = new THREE.Vector3();
 let weapon = 'pistol', cool = 0, swap = 0, gunScene, gunCam, gun, flashMesh, onKick = () => {};
 export const s = { yaw: 0, pitch: 0, ads: 0, px: 0, pz: 0, sprint: 0, grounded: true, flash: 0 };
@@ -436,14 +436,6 @@ function gunFired(kind) {
     flashMesh.userData.mat.color.setHex(kind === 'pulse' ? 0xbfe9ff : kind === 'bazooka' ? 0xffd9a0 : 0xffffff);
     if (flashLight) { flashLight.intensity = 2.2; flashLight.color.setHex(kind === 'pulse' ? 0x9fdcff : 0xffc070); flashLight.position.set(...W.muzzle); }
   }
-  // smoke drifting from the muzzle out in the world
-  try {
-    const mw = muzzleLocal(), n = kind === 'shotgun' || kind === 'sniper' || kind === 'bazooka' ? 3 : 1;
-    for (let i = 0; i < n; i++) {
-      const m = new THREE.Mesh(new THREE.SphereGeometry(kind === 'bazooka' ? 0.14 : 0.05, 6, 5), new THREE.MeshBasicMaterial({ color: 0xd6d6da, transparent: true, opacity: 0.45 }));
-      m.position.copy(mw).add(new THREE.Vector3((Math.random() - 0.5) * 0.06, Math.random() * 0.05, (Math.random() - 0.5) * 0.06)); gunScene.add(m); puffs.push({ m, life: 0.7 });
-    }
-  } catch (_) {}
   if (kind === 'pistol' || kind === 'rifle' || kind === 'pulse') spawnCasing(A && A.casing, A);
   if (kind === 'bazooka' && A && A.rocket) A.rocket.visible = false;
   if (kind === 'launcher') GA.drum += Math.PI / 3;
@@ -750,8 +742,9 @@ export function initGuns(canvas, kick) {
   postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
   equip('pistol', true);
 }
+let sharp = 2; export const setSharp = v => { sharp = v; };
 export function sizeGuns(w, h) {
-  const dpr = Math.min(2, window.devicePixelRatio || 1); renderer.setPixelRatio(dpr); renderer.setSize(w, h, false);
+  const dpr = Math.min(sharp, window.devicePixelRatio || 1); renderer.setPixelRatio(dpr); renderer.setSize(w, h, false);
   const k = LOW_H / Math.min(w, h), lw = Math.round(w * k), lh = Math.round(h * k);
   gunRT.setSize(lw, lh); textRT.setSize(Math.round(w * dpr), Math.round(h * dpr));
   postMat.uniforms.lowRes.value.set(lw, lh); SNAP.value.set(lw / 2, lh / 2);
@@ -779,7 +772,6 @@ export function updateGuns(dt, o) {
   const hk = 1 - s.ads; gun.rotation.y += 0.1 * hk; gun.rotation.x += 0.03 * hk;   // turned in slightly, toward the crosshair
   if (o.lower) { gun.position.y -= o.lower * 0.5; gun.rotation.x -= o.lower * 0.8; }
   gun.visible = !o.hide;
-  for (let i = puffs.length - 1; i >= 0; i--) { const p = puffs[i]; p.life -= dt; p.m.position.y += dt * 0.08; p.m.scale.addScalar(dt * 3); p.m.material.opacity = Math.max(0, p.life * 0.6); if (p.life <= 0) { gunScene.remove(p.m); p.m.geometry.dispose(); p.m.material.dispose(); puffs.splice(i, 1); } }
   poseShield(shieldFP, o.shield || 0, o.knock, [-0.03, -0.02, -0.56, 0.5]); if (o.hide) shieldFP.visible = false;
   renderer.setRenderTarget(gunRT); renderer.clear(); renderer.autoClear = false;
   drawGhosts(o.ghosts || [], dt); if (o.fov) { if (Math.abs(arCam.fov - o.fov) > 0.01 || arCam.aspect !== gunCam.aspect) { arCam.fov = o.fov; arCam.aspect = gunCam.aspect; arCam.updateProjectionMatrix(); } if (o.world) { renderer.render(o.world, arCam); renderer.clearDepth(); } if (o.ghosts.length) { renderer.render(arScene, arCam); renderer.clearDepth(); } }

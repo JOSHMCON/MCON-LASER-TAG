@@ -7,3 +7,6 @@ Static site on GitHub Pages (`main`, repo root). See README.md for what each fil
 - Camera, motion, sharing and clipboard need a real finger tap (`withTap`, `inTap`); a controller button does not count.
 - Touch buttons only show while no controller is connected.
 - Test with fake cameras in Playwright (Chrome and WebKit), then on real iPhones.
+- `js/world.js` + `js/depth.js` map the room (Depth Anything V2 Small on the CPU; Safari gives web pages no LiDAR) and pin shots, smoke and scorch marks to it. Anything that leaves the gun belongs to `World`, never to the gun's own scene.
+- Speed: a phone has about two fast cores. Tracking and mapping must rest between looks (`V.slow`, `X.slow`, `next`); `quality()` lowers the work when the frame rate drops.
+- Lens numbers match the Camera app (0.5 = ultra wide). `cam.unit` converts for cameras that count differently.
